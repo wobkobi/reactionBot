@@ -1275,7 +1275,7 @@ async function checkRepostFailureReporting(): Promise<void> {
       .join() === "Move,Copy,No" &&
       promptButtons("Rewrite", true)
         .map((b) => b.label)
-        .join() === "Rewrite now,Copy,Cancel" &&
+        .join() === "Rewrite,Copy,Cancel" &&
       promptButtons("Clean", false)[0].label === "Clean",
   );
   check(
@@ -1941,10 +1941,10 @@ function checkGrace(): void {
   const serverCountdown = resolvePlanFor({ grace: 20_000, countdown: true }, undefined, false);
   check(
     "grace",
-    "a server countdown moves on silence, with Move now wording",
+    "a server countdown moves on silence, with countdown wording",
     serverCountdown?.approveOnTimeout === true &&
       serverCountdown.timeoutMs === 20_000 &&
-      serverCountdown.promptText.includes("Move now"),
+      serverCountdown.promptText.includes("shortly"),
   );
   check(
     "grace",
