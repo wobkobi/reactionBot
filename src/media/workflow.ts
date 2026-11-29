@@ -25,15 +25,15 @@ type PromptAction = "Move" | "Rewrite" | "Clean";
 /**
  * Buttons for every link prompt, in one shape: the go-ahead named for what it
  * does, Copy, then the refusal. On a countdown, where silence already means
- * yes, the go-ahead skips the wait ("Move now") and the refusal reads Cancel.
- * The ids stay "yes"/"copy"/"no" on every prompt, so only the labels differ.
+ * yes, the go-ahead skips the wait and the refusal reads Cancel. The ids stay
+ * "yes"/"copy"/"no" on every prompt, so only the refusal label differs.
  * @param action - What approving does.
  * @param countdown - Whether the prompt goes ahead on its own when the time runs out.
  * @returns The prompt's buttons, in display order.
  */
 export function promptButtons(action: PromptAction, countdown: boolean): ChoiceButton[] {
   return [
-    { id: "yes", label: countdown ? `${action} now` : action, style: ButtonStyle.Success },
+    { id: "yes", label: action, style: ButtonStyle.Success },
     { id: "copy", label: "Copy", emoji: "📋", style: ButtonStyle.Secondary },
     { id: "no", label: countdown ? "Cancel" : "No", style: ButtonStyle.Danger },
   ];

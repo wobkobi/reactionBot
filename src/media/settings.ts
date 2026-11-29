@@ -18,11 +18,9 @@ export const REWRITE_PROMPT_MS = 15_000;
 
 /** Prompt wording, shared by the server default and member preferences. */
 const MOVE_ASK = "Move your link to the media channel?";
-const MOVE_COUNTDOWN =
-  "Moving your link to the media channel - hit Cancel to keep it here, or Move now to skip the wait.";
-const REWRITE_ASK = "Rewrite your link here with an embeddable version?";
-const REWRITE_COUNTDOWN =
-  "Rewriting your link here with an embeddable version - hit Cancel to keep it as is, or Rewrite now to skip the wait.";
+const MOVE_COUNTDOWN = "Moving your link to the media channel shortly.";
+const REWRITE_ASK = "Swap in an embeddable link?";
+const REWRITE_COUNTDOWN = "Swapping in an embeddable link shortly.";
 
 /**
  * Loads settings for a guild. Returns empty defaults if file is missing.
