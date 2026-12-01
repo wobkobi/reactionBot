@@ -1,6 +1,6 @@
 // src/commands/fix.ts
 
-import { applyFixedLinks, fixMessageLinks, hasFixableLinks } from "@/media/fixLinks";
+import { applyFixedLinks, fixMessageLinks, hasFixableLinks, sendFixReply } from "@/media/fixLinks";
 import { createLogger } from "@/utils/log";
 import {
   ApplicationIntegrationType,
@@ -11,9 +11,6 @@ import {
 } from "discord.js";
 
 const log = createLogger("commands/fix");
-
-/** Discord's cap on embeds in one message. */
-const MAX_EMBEDS = 10;
 
 /**
  * /fix <text>: posts the text with its links rewritten to embeddable mirrors.
@@ -63,13 +60,17 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
   const fixed = await fixMessageLinks(text, interaction.user.id);
 
   // Rewritten links can be longer than the originals, so text near the
-  // 2000-char limit is cut rather than refused
-  const content = applyFixedLinks(text, fixed);
-  await interaction.editReply({
-    content: content.length > 2000 ? `${content.slice(0, 1999)}…` : content,
-    embeds: fixed.embeds.slice(0, MAX_EMBEDS),
-    allowedMentions: { parse: [] },
-  });
+  // 2000-char limit is cut rather than refused. With no link swapped, the
+  // text would only repeat what was typed, so it is left out unless a
+  // Facebook preview embed goes with it.
+  const changed = fixed.replacements.size > 0 || fixed.embeds.length > 0;
+  const content = changed ? applyFixedLinks(text, fixed) : "";
+  await sendFixReply(
+    interaction,
+    content.length > 2000 ? `${content.slice(0, 1999)}…` : content,
+    fixed,
+    "None of the links in that could be embedded by any mirror.",
+  );
 
   log.info("fixed links", {
     context: interaction.context,
