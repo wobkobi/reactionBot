@@ -282,20 +282,30 @@ function urlSpans(content: string): Array<{ url: string; start: number }> {
 }
 
 /**
- * Cleans tracking params out of every link in a piece of text. Each link is
- * replaced at its own position, so a copy of it nested in another link's
- * query (a signed redirect's u= value) is left alone.
+ * Replaces every link in a piece of text at its own position, so a copy of it
+ * nested in another link's query (a signed redirect's u= value) is left alone.
+ * Text around each link, including trimmed-off punctuation and <>, is kept.
+ * @param content - Text that may hold any number of links.
+ * @param replace - Returns a link's replacement, or null to leave it as is.
+ * @returns The text with each replaced link swapped in.
+ */
+export function replaceUrls(content: string, replace: (url: string) => string | null): string {
+  let out = "";
+  let at = 0;
+  for (const { url, start } of urlSpans(content)) {
+    const next = replace(url);
+    if (next === null) continue;
+    out += content.slice(at, start) + next;
+    at = start + url.length;
+  }
+  return out + content.slice(at);
+}
+
+/**
+ * Cleans tracking params out of every link in a piece of text (see {@link replaceUrls}).
  * @param content - Text that may hold any number of links.
  * @returns The text with each tracked link replaced by its cleaned form.
  */
 export function cleanAllTracking(content: string): string {
-  let out = "";
-  let at = 0;
-  for (const { url, start } of urlSpans(content)) {
-    const cleaned = stripTracking(url);
-    if (!cleaned) continue;
-    out += content.slice(at, start) + cleaned;
-    at = start + url.length;
-  }
-  return out + content.slice(at);
+  return replaceUrls(content, (url) => stripTracking(url));
 }

@@ -36,6 +36,7 @@ import {
   fetchFacebookPreview,
   parseFacebookPreview,
 } from "@/media/facebookPreview";
+import { applyFixedLinks, hasFixableLinks } from "@/media/fixLinks";
 import {
   CAPTION_MAX_CHARS,
   decodeEntities,
@@ -1049,6 +1050,33 @@ async function checkInstagramCaptions(): Promise<void> {
     "ig caption",
     "an unreachable Instagram gives no caption rather than throwing",
     (await fetchInstagramCaption("reel/AbC", stubFetch({}).fetchImpl)) === null,
+  );
+}
+
+/** Verifies which messages "Fix links" treats as having something to fix. */
+function checkFixLinks(): void {
+  check("fix-links", "an X link is fixable", hasFixableLinks("look https://x.com/u/status/1"));
+  check(
+    "fix-links",
+    "a tracked link is fixable",
+    hasFixableLinks("https://a.example/?utm_source=1"),
+  );
+  check("fix-links", "a plain link is not fixable", !hasFixableLinks("https://a.example/page"));
+  check(
+    "fix-links",
+    "a link already on a fixer is not fixable",
+    !hasFixableLinks("https://fixupx.com/u/status/1/en"),
+  );
+  check("fix-links", "text with no links is not fixable", !hasFixableLinks("hello there"));
+  check(
+    "fix-links",
+    "/fix swaps each link in place and keeps the text around it",
+    applyFixedLinks("see <https://x.com/u/status/1>. and https://a.example/p", {
+      links: [],
+      replacements: new Map([["https://x.com/u/status/1", "https://fixupx.com/u/status/1/en"]]),
+      embeds: [],
+      unembeddable: 0,
+    }) === "see <https://fixupx.com/u/status/1/en>. and https://a.example/p",
   );
 }
 
@@ -4883,6 +4911,7 @@ void (async () => {
     await checkFacebed();
     await checkInstagramCaptions();
     checkRepostContent();
+    checkFixLinks();
     await checkRepostOrdering();
     await checkRepostFailureReporting();
     checkEditFreshness();

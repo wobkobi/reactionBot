@@ -111,9 +111,15 @@ actually run, marking admin entries 🔒.
 | `/setdelay members`                                    | What members may set for themselves (admin)                   |
 | `/mydelay instant\|countdown\|ask\|never\|show\|reset` | The same, for your own links only                             |
 | `/calmdown start\|stop\|auto\|limit`                   | Pause or cap replies; reactions and counting continue (admin) |
+| `/fix <text>`                                          | Post your text with its links fixed; works in DMs too         |
 | `/help`                                                | List the commands you can run                                 |
 
 Right-click a moved post or its pointer, then **Apps > Edit post** or **Delete post**. Author only.
+
+Right-click any message, then **Apps > Fix links** to reply with its links rewritten to embeddable
+mirrors, or send your own with **`/fix <text>`**, which posts your text with its links fixed. Add
+the bot to your own account (Developer Portal > Installation > User Install) and both work in DMs,
+group DMs and servers the bot isn't in, where it can't read messages on its own.
 
 On an X, Bluesky or TikTok post, **Edit post** also has dropdowns for how the link embeds. X and
 Bluesky: full embed, media only, text only, combined images, direct media or old embed, plus English
