@@ -48,7 +48,10 @@ export function buildHelpFields(
     if (json.type === ApplicationCommandType.Message) {
       fields.push({
         name: json.name,
-        value: `Right-click a moved post or its pointer > Apps > \`${json.name}\``,
+        value:
+          json.name === "Fix links"
+            ? `Right-click any message, even in DMs > Apps > \`${json.name}\``
+            : `Right-click a moved post or its pointer > Apps > \`${json.name}\``,
         inline: false,
       });
       continue;
