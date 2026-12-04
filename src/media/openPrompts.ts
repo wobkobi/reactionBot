@@ -24,6 +24,9 @@ export const PROMPT_CLOSE_TIMEOUT_MS = 3_000;
 /** The reason a prompt's collector is stopped with at shutdown. */
 export const PROMPT_SHUTDOWN_REASON = "shutdown";
 
+/** The reason a prompt is stopped with when the message it asks about is deleted. */
+export const PROMPT_SOURCE_GONE_REASON = "source-gone";
+
 /** Where a prompt was posted, and how it leaves once it closes. */
 export interface PromptRef {
   channelId: string;
@@ -33,7 +36,8 @@ export interface PromptRef {
 
 /** A live prompt: a way to close it, and a promise its cleanup settles. */
 export interface LivePrompt {
-  stop: () => void;
+  /** Closes the prompt early; the reason reaches the collector's "end". */
+  stop: (reason: string) => void;
   closed: Promise<void>;
 }
 
@@ -41,6 +45,23 @@ type PromptMap = Record<string, PromptRef>;
 
 /** Live prompts by message ID. */
 const live = new Map<string, LivePrompt>();
+
+/**
+ * The message live prompts ask about > those prompts' message IDs. One message
+ * can carry two questions (a defined word and a media link). Memory only:
+ * after a restart every prompt is swept anyway.
+ */
+const bySource = new Map<string, Set<string>>();
+
+/**
+ * Messages the bot is deleting itself, such as the original of a move. Their
+ * deletion is the bot's own doing, not the poster taking the message back, so
+ * it must not close another question still open about them.
+ */
+const ownDeletions = new Set<string>();
+
+/** How long a {@link markOwnDeletion} mark outlives the call, covering a slow upload and the event's trip back. */
+const OWN_DELETION_MS = 60_000;
 
 /**
  * Reads a guild's recorded prompts.
@@ -58,14 +79,22 @@ function load(guildId: string): PromptMap {
  * @param ref - Where it is and how it should leave.
  * @param handle - How to close it, or null for a record with nothing live
  * behind it.
+ * @param [sourceMessageId] - The message the prompt asks about, so deleting it
+ * can close the prompt (see {@link stopPromptForSource}).
  */
 export function trackPrompt(
   guildId: string,
   messageId: string,
   ref: PromptRef,
   handle: LivePrompt | null,
+  sourceMessageId?: string,
 ): void {
   if (handle) live.set(messageId, handle);
+  if (handle && sourceMessageId) {
+    const prompts = bySource.get(sourceMessageId) ?? new Set<string>();
+    prompts.add(messageId);
+    bySource.set(sourceMessageId, prompts);
+  }
   const map = load(guildId);
   map[messageId] = ref;
   saveData(guildId, OPEN_PROMPTS_FILE, map);
@@ -78,6 +107,9 @@ export function trackPrompt(
  */
 export function untrackPrompt(guildId: string, messageId: string): void {
   live.delete(messageId);
+  for (const [source, prompts] of bySource) {
+    if (prompts.delete(messageId) && prompts.size === 0) bySource.delete(source);
+  }
   const map = load(guildId);
   if (!(messageId in map)) return;
   delete map[messageId];
@@ -94,7 +126,7 @@ export function untrackPrompt(guildId: string, messageId: string): void {
 export async function closeOpenPrompts(timeoutMs: number): Promise<number> {
   if (live.size === 0) return 0;
   const handles = [...live.values()];
-  for (const handle of handles) handle.stop();
+  for (const handle of handles) handle.stop(PROMPT_SHUTDOWN_REASON);
   let timer: NodeJS.Timeout | undefined;
   await Promise.race([
     Promise.all(handles.map((handle) => handle.closed)),
@@ -104,6 +136,34 @@ export async function closeOpenPrompts(timeoutMs: number): Promise<number> {
   ]);
   clearTimeout(timer);
   return live.size;
+}
+
+/**
+ * Closes the prompt asking about a message, used when that message is deleted:
+ * the question is moot, and a countdown must not move a message the poster
+ * took back. The prompt tidies itself away as on any other close.
+ * @param sourceMessageId - The deleted message.
+ * @returns Whether a live prompt was closed.
+ */
+export function stopPromptForSource(sourceMessageId: string): boolean {
+  if (ownDeletions.has(sourceMessageId)) return false;
+  const handles = [...(bySource.get(sourceMessageId) ?? [])]
+    .map((id) => live.get(id))
+    .filter((handle) => handle !== undefined);
+  for (const handle of handles) handle.stop(PROMPT_SOURCE_GONE_REASON);
+  return handles.length > 0;
+}
+
+/**
+ * Marks a message the bot is about to delete itself, so its deletion leaves
+ * other prompts about it open (see {@link stopPromptForSource}). The mark
+ * clears itself: the gateway's delete event can trail the REST call that
+ * caused it, so clearing it when the delete returns could be too early.
+ * @param messageId - The message about to be deleted.
+ */
+export function markOwnDeletion(messageId: string): void {
+  ownDeletions.add(messageId);
+  setTimeout(() => ownDeletions.delete(messageId), OWN_DELETION_MS).unref();
 }
 
 /**

@@ -9,11 +9,13 @@ import { facebedProblem, pickInstagramFrontend } from "@/media/embedCheck";
 import { buildFacebookEmbed, fetchFacebookPreview } from "@/media/facebookPreview";
 import { fetchInstagramCaption, formatCaption } from "@/media/instagramCaption";
 import { matchAny } from "@/media/match";
+import { markOwnDeletion } from "@/media/openPrompts";
 import { loadPref } from "@/media/prefs";
 import { repostWithOptionalStub } from "@/media/repost";
 import { registerRepostActions } from "@/media/repostActions";
 import { loadSettings, resolvePlanFor, resolveTargetChannelId } from "@/media/settings";
 import { buildTransformedUrl, instagramPath, rewriteContent } from "@/media/transform";
+import type { MediaMatch } from "@/media/types";
 import { createLogger } from "@/utils/log";
 import { ButtonStyle, GuildTextBasedChannel, Message } from "discord.js";
 
@@ -21,6 +23,17 @@ const log = createLogger("media/workflow");
 
 /** What a prompt's go-ahead does, which names its first button. */
 type PromptAction = "Move" | "Rewrite" | "Clean";
+
+/**
+ * What a prompt reads once it has the go-ahead. The prompt stays up with this
+ * text until the work is done, then leaves together with the original, so the
+ * channel never shows the poster's message sitting alone mid-move.
+ */
+const PROGRESS_TEXT: Record<PromptAction, string> = {
+  Move: "Moving your link to the media channel...",
+  Rewrite: "Swapping in an embeddable link...",
+  Clean: "Cleaning your link...",
+};
 
 /**
  * Buttons for every link prompt, in one shape: the go-ahead named for what it
@@ -103,6 +116,23 @@ async function postFacebookFallback(message: Message<true>, path: string): Promi
 }
 
 /**
+ * Whether an edited message still holds the link the prompt was about: same
+ * platform, same post. Anything else is a different question the poster was
+ * never asked.
+ * @param before - The match the prompt was built from.
+ * @param after - The match on the edited text, if any.
+ * @returns `true` when the move can go ahead on the edited text.
+ */
+function sameLink(before: MediaMatch, after: MediaMatch | null): after is MediaMatch {
+  return (
+    after !== null &&
+    after.which === before.which &&
+    after.literal === before.literal &&
+    JSON.stringify(after.captures) === JSON.stringify(before.captures)
+  );
+}
+
+/**
  * Handles a message: detect media links, get approval, and repost/notify.
  *
  * Special-case when target == source:
@@ -114,7 +144,11 @@ async function postFacebookFallback(message: Message<true>, path: string): Promi
  */
 export async function handleMediaMessage(message: Message): Promise<void> {
   if (!message.inGuild()) return;
-  const match = matchAny(message.content);
+  // The text is kept apart from the message: discord.js patches a cached
+  // message in place on edits, so message.content may no longer be what the
+  // link was matched in by the time the move runs.
+  const askedAbout = message.content;
+  const match = matchAny(askedAbout);
   if (!match) return;
 
   const settings = loadSettings(message.guildId!);
@@ -173,7 +207,7 @@ export async function handleMediaMessage(message: Message): Promise<void> {
   }
 
   // Prepare rewrite
-  const rewrite = rewriteContent(message.content, match, message.author.id);
+  let rewrite = rewriteContent(askedAbout, match, message.author.id);
 
   // Build the approval plan from the poster's own preference and the guild
   // default. Tracking cleans skip the preference so they always ask.
@@ -189,29 +223,34 @@ export async function handleMediaMessage(message: Message): Promise<void> {
     });
     return;
   }
-  if (isTrackingClean) plan.promptText = cleanPromptText(message.content);
+  if (isTrackingClean) plan.promptText = cleanPromptText(askedAbout);
 
   // Auto-approve or ask. Every prompt offers a third option: hand the poster
   // the rewritten link privately and leave their message untouched. Tracking
   // cleans always prompt: they skip the poster's preference, and the guild's
   // same-channel plan never auto-approves.
   let approved = plan.autoApprove;
+  let dismissPrompt = async (): Promise<void> => {};
   if (!approved) {
+    const action: PromptAction = isTrackingClean ? "Clean" : sameChannel ? "Rewrite" : "Move";
     const outcome = await requestChoice(
       source,
       message.author,
-      promptButtons(
-        isTrackingClean ? "Clean" : sameChannel ? "Rewrite" : "Move",
-        plan.approveOnTimeout,
-      ),
+      promptButtons(action, plan.approveOnTimeout),
       {
         prompt: plan.promptText,
         grace: plan.persistIndefinitely ? "disabled" : (plan.timeoutMs ?? 10_000),
         // The bare link alone, so long-press > Copy Text on mobile grabs
         // exactly the URL with nothing to trim.
         privateReplies: { copy: rewrite.newLink },
+        sourceMessageId: message.id,
+        // The go-ahead keeps the prompt up as a progress note; it goes with
+        // the original once the copy is posted
+        holdPrompt: { yes: PROGRESS_TEXT[action] },
+        holdOnTimeout: plan.approveOnTimeout ? PROGRESS_TEXT[action] : undefined,
       },
     );
+    dismissPrompt = outcome.dismiss;
     if (outcome.choice === "copy") {
       log.info(
         "poster copied link",
@@ -224,57 +263,119 @@ export async function handleMediaMessage(message: Message): Promise<void> {
   }
 
   log.debug("approval result", { approved, sameChannel, targetId });
-  if (!approved) return;
 
-  // Repost (or rewrite in same channel), with stub only when moving across channels
-  const outcome = await repostWithOptionalStub(
-    message as Message<true>,
-    rewrite.rewrittenText,
-    source,
-    target,
-    !sameChannel,
-    caption,
-  );
+  /**
+   * Re-checks the message, posts the copy, and removes the original and the
+   * held prompt together.
+   * @returns A promise that resolves once the move is done or abandoned.
+   */
+  const carryOut = async (): Promise<void> => {
+    // The poster may have deleted or edited the message while the prompt was up
+    // or the mirror checks ran. Move what is there now, never the text first
+    // seen: a deleted message stays deleted, and an edit is kept as long as it
+    // still holds the same link.
+    const fresh = await message.fetch(true).catch(() => null);
+    if (!fresh) {
+      log.info("message gone before the move", { guildId: message.guildId! }, { id: message.id });
+      return;
+    }
+    if (fresh.content !== askedAbout) {
+      const freshMatch = matchAny(fresh.content);
+      if (!sameLink(match, freshMatch)) {
+        log.info(
+          "link edited out before the move",
+          { guildId: message.guildId! },
+          { id: message.id },
+        );
+        return;
+      }
+      rewrite = rewriteContent(
+        fresh.content,
+        { ...freshMatch, frontend: match.frontend },
+        message.author.id,
+      );
+    }
 
-  // A move that did not happen is not a complete one, and the poster is owed
-  // the reason. The notice is a reply so it sits under the message it is about,
-  // and pings nobody - not even through the reply itself.
-  if (!outcome.moved) {
-    log.warn("repost did not happen", {
-      guildId: message.guildId!,
-      from: source.id,
-      to: target.id,
-      failure: outcome.failure ?? "failed",
-    });
-    await message
-      .reply({
-        content: buildFailureNotice(
-          sameChannel ? null : `<#${target.id}>`,
-          outcome.failure === "blocked",
-        ),
-        allowedMentions: { parse: [], repliedUser: false },
-      })
-      .catch((err: unknown) => {
-        log.warn("failure notice send failed", {
-          sourceId: source.id,
-          error: err instanceof Error ? err.message : String(err),
-        });
+    // Repost (or rewrite in same channel), with stub only when moving across
+    // channels. The original's delete is marked as the bot's own, so a
+    // definitions question still open about it stays up.
+    markOwnDeletion(message.id);
+    const outcome = await repostWithOptionalStub(
+      fresh,
+      rewrite.rewrittenText,
+      source,
+      target,
+      !sameChannel,
+      caption,
+      dismissPrompt,
+    );
+
+    // Deleted while the copy was being posted: the copy is already taken back
+    // down, and there is no message left to explain anything under
+    if (outcome.failure === "gone") {
+      log.info("message deleted mid-move", { guildId: message.guildId! }, { id: message.id });
+      return;
+    }
+    // A move that did not happen is not a complete one, and the poster is owed
+    // the reason. The notice is a reply so it sits under the message it is
+    // about, and pings nobody - not even through the reply itself. The held
+    // prompt goes as the notice arrives, so one replaces the other.
+    if (!outcome.moved) {
+      log.warn("repost did not happen", {
+        guildId: message.guildId!,
+        from: source.id,
+        to: target.id,
+        failure: outcome.failure ?? "failed",
       });
-    return;
+      const notice = message
+        .reply({
+          content: buildFailureNotice(
+            sameChannel ? null : `<#${target.id}>`,
+            outcome.failure === "blocked",
+          ),
+          allowedMentions: { parse: [], repliedUser: false },
+        })
+        .catch((err: unknown) => {
+          log.warn("failure notice send failed", {
+            sourceId: source.id,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+      await Promise.all([notice, dismissPrompt()]);
+      return;
+    }
+
+    log.info(
+      "repost complete",
+      {
+        guildId: message.guildId!,
+        by: message.author.username,
+        from: source.name,
+        to: target.name,
+      },
+      {
+        fromId: source.id,
+        toId: target.id,
+        movedId: outcome.moved.id,
+        stubId: outcome.stub?.id ?? null,
+      },
+    );
+
+    // Author-only Edit/Delete buttons with audit + stub cleanup (persisted, so
+    // they keep working after restarts)
+    registerRepostActions(
+      outcome.moved,
+      message.author.id,
+      message.id,
+      source.id,
+      outcome.stub?.id,
+    );
+  };
+
+  try {
+    if (approved) await carryOut();
+  } finally {
+    // Every way out takes a held prompt down; dismissing twice is harmless
+    await dismissPrompt();
   }
-
-  log.info(
-    "repost complete",
-    { guildId: message.guildId!, by: message.author.username, from: source.name, to: target.name },
-    {
-      fromId: source.id,
-      toId: target.id,
-      movedId: outcome.moved.id,
-      stubId: outcome.stub?.id ?? null,
-    },
-  );
-
-  // Author-only Edit/Delete buttons with audit + stub cleanup (persisted, so
-  // they keep working after restarts)
-  registerRepostActions(outcome.moved, message.author.id, message.id, source.id, outcome.stub?.id);
 }

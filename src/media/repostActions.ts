@@ -55,6 +55,12 @@ const TOGGLE_INPUT_ID = "repost:toggleinput";
 /** Discord's message content cap, minus headroom for the mention prefix. */
 const EDIT_MAX_LENGTH = 1_900;
 
+/**
+ * Longest the Edit post command waits on fetching the post before giving up,
+ * leaving room inside the 3s it has to open the modal.
+ */
+const MODAL_FETCH_MS = 2_000;
+
 /** Shown when the target message has no persisted record. */
 const NO_RECORD_MESSAGE =
   "⚠️ This isn't a moved post, or its record is gone - it can't be changed.";
@@ -156,6 +162,24 @@ async function fetchTextChannel(
 ): Promise<GuildTextBasedChannel | null> {
   const channel = await interaction.client.channels.fetch(channelId).catch(() => null);
   return channel?.isTextBased() ? (channel as GuildTextBasedChannel) : null;
+}
+
+/**
+ * Waits on a promise for at most `ms`.
+ * @param promise - The work to wait on.
+ * @param ms - The longest wait.
+ * @returns The promise's value, or `null` when it took longer.
+ */
+async function withinMs<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -367,14 +391,28 @@ export async function handleEditPostCommand(
   );
   if (!owned) return;
 
-  // Right-clicking the stub gives us the stub's text, not the post's, so the
-  // moved message is fetched for the prefill either way.
-  const moved = await fetchMoved(interaction, owned.record, owned.movedMessageId);
-  if (!moved) {
-    await notify(interaction, "⚠️ That post is gone, so there's nothing to edit.");
+  // A modal cannot be deferred, so it has to open inside the interaction's 3s.
+  // Right-clicking the post itself carries its text, so no fetch is needed;
+  // only the stub, whose text is not the post's, needs the post fetched, and
+  // a fetch slow enough to miss the deadline is given up on.
+  const target = interaction.targetMessage;
+  const content =
+    target.id === owned.movedMessageId
+      ? target.content
+      : (
+          await withinMs(
+            fetchMoved(interaction, owned.record, owned.movedMessageId),
+            MODAL_FETCH_MS,
+          )
+        )?.content;
+  if (content === undefined) {
+    await notify(
+      interaction,
+      "⚠️ Couldn't load that post - it may be gone. Try right-clicking the post itself.",
+    );
     return;
   }
-  await showEditModal(interaction, owned.movedMessageId, splitMovedContent(moved.content).text);
+  await showEditModal(interaction, owned.movedMessageId, splitMovedContent(content).text);
 }
 
 /**
@@ -424,6 +462,9 @@ export async function handleRepostEditModal(interaction: ModalSubmitInteraction)
   }
   const newText = applyStylePicks(interaction, typed, owned.record.authorId);
 
+  // Fetching and editing the post can outlast the 3s a submit has to be
+  // answered in; notify edits the deferral once there is something to say
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral }).catch(() => undefined);
   const moved = await fetchMoved(interaction, owned.record, owned.movedMessageId);
   if (!moved) {
     await notify(interaction, "⚠️ That post is gone, so there's nothing to edit.");

@@ -116,9 +116,11 @@ export interface RepostOutcome {
   /**
    * Why nothing was posted, absent when the move went through. "blocked" means
    * the target refused the bot outright, which is the one cause an admin can
-   * fix and so is worth naming to the poster; "failed" is everything else.
+   * fix and so is worth naming to the poster; "gone" means the original was
+   * deleted before the move finished, so the copy was taken down again and
+   * there is no one to tell; "failed" is everything else.
    */
-  failure?: "blocked" | "failed";
+  failure?: "blocked" | "failed" | "gone";
 }
 
 export interface ApprovalOptions {
@@ -150,4 +152,21 @@ export interface ApprovalOptions {
    * Embeds are suppressed, so a bare link reply renders as plain text.
    */
   privateReplies?: Record<string, string>;
+
+  /**
+   * The message the prompt asks about. Deleting it closes the prompt as
+   * interrupted, so a countdown cannot move a message its poster took back.
+   */
+  sourceMessageId?: string;
+
+  /**
+   * Choices that keep the prompt up as a progress note, keyed by button id:
+   * the click swaps the question for this text, and the prompt stays until the
+   * caller's `dismiss`. Lets the prompt leave together with the work it led to
+   * instead of before it.
+   */
+  holdPrompt?: Record<string, string>;
+
+  /** Progress text that holds the prompt the same way when it runs out unanswered. */
+  holdOnTimeout?: string;
 }

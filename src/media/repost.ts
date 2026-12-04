@@ -1,7 +1,7 @@
 // src/media/repost.ts
 import { RepostOutcome } from "@/media/types";
 import { createLogger } from "@/utils/log";
-import { GuildTextBasedChannel, Message, TextChannel } from "discord.js";
+import { GuildTextBasedChannel, Message, RESTJSONErrorCodes, TextChannel } from "discord.js";
 
 const log = createLogger("media/repost");
 
@@ -21,9 +21,19 @@ const BLOCKED_CODES = new Set<number | string>([50001, 50013]);
  * @returns `true` when the target refused the bot rather than the payload.
  */
 export function blocksRetry(err: unknown): boolean {
-  if (typeof err !== "object" || err === null || !("code" in err)) return false;
+  const code = errorCode(err);
+  return code !== null && BLOCKED_CODES.has(code);
+}
+
+/**
+ * Reads the error code off a rejection, which can be anything at all.
+ * @param err - The rejection to read.
+ * @returns The code, or `null` when it carries none.
+ */
+function errorCode(err: unknown): number | string | null {
+  if (typeof err !== "object" || err === null || !("code" in err)) return null;
   const code = (err as { code: unknown }).code;
-  return (typeof code === "number" || typeof code === "string") && BLOCKED_CODES.has(code);
+  return typeof code === "number" || typeof code === "string" ? code : null;
 }
 
 /** Discord's cap on message content. */
@@ -94,6 +104,9 @@ export function buildPointerContent(
  * @param target Target channel.
  * @param withStub When true and channels differ, leave a pointer in the source channel.
  * @param [caption] Quote block for the header, when the embed shows no caption of its own.
+ * @param [alsoRemove] Takes down something else that should leave with the
+ * original, such as the prompt that asked about it, so the two go at once. Not
+ * called when the copy could not be posted.
  * @returns The moved message, optional pointer, and link URL; or a `failure`
  * alone when the post could not be made and nothing was moved.
  */
@@ -104,6 +117,7 @@ export async function repostWithOptionalStub(
   target: GuildTextBasedChannel,
   withStub: boolean,
   caption?: string,
+  alsoRemove?: () => Promise<void>,
 ): Promise<RepostOutcome> {
   const authorMention = `<@${original.author.id}>`;
   const files = [...original.attachments.values()].map((a) => a.url);
@@ -155,13 +169,39 @@ export async function repostWithOptionalStub(
   }
   log.debug("posted moved message", { movedId: moved.id, targetId: target.id });
 
-  await original.delete().catch(() => {});
-  log.debug("deleted original", { originalId: original.id });
+  // A failed delete decides what the move still means. Unknown Message: the
+  // poster deleted it while the copy was going up, so the copy comes back down
+  // too rather than restore what they took away. Anything else (most often a
+  // missing Manage Messages in the source): the original stays, so the copy
+  // stands but a pointer would only make a third copy of the same link.
+  let deleteFailed = false;
+  const [deleteError] = await Promise.all([
+    original.delete().then(
+      () => null,
+      (err: unknown) => err ?? new Error("delete failed"),
+    ),
+    alsoRemove?.(),
+  ]);
+  if (deleteError === null) {
+    log.debug("deleted original", { originalId: original.id });
+  } else {
+    if (errorCode(deleteError) === RESTJSONErrorCodes.UnknownMessage) {
+      await moved.delete().catch(() => {});
+      log.info("original deleted mid-move, copy removed", { originalId: original.id });
+      return { failure: "gone" };
+    }
+    deleteFailed = true;
+    log.warn("could not delete original, leaving it with no pointer", {
+      originalId: original.id,
+      sourceId: source.id,
+      error: deleteError instanceof Error ? deleteError.message : String(deleteError),
+    });
+  }
 
   // A pointer that will not send is cosmetic - the move itself has already
   // happened, so it must not take the caller's registration down with it.
   let stub: Message<true> | undefined;
-  if (withStub && source.id !== target.id) {
+  if (withStub && !deleteFailed && source.id !== target.id) {
     stub =
       (await source
         .send({
