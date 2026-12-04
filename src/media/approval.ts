@@ -3,7 +3,12 @@
 // Button prompts with grace handling: requestChoice takes any button set and
 // returns which one was clicked. Only the intended author's clicks count.
 
-import { PROMPT_SHUTDOWN_REASON, trackPrompt, untrackPrompt } from "@/media/openPrompts";
+import {
+  PROMPT_SHUTDOWN_REASON,
+  PROMPT_SOURCE_GONE_REASON,
+  trackPrompt,
+  untrackPrompt,
+} from "@/media/openPrompts";
 import { ApprovalOptions, ApprovalPlan, GraceSetting } from "@/media/types";
 import { createLogger } from "@/utils/log";
 import { respond } from "@/utils/respond";
@@ -31,6 +36,15 @@ const log = createLogger("media/approval");
  */
 export const INDEFINITE_PROMPT_MS = 6 * 60 * 60_000;
 
+/**
+ * How long a prompt keeps listening after its time is up. A click made just
+ * before the deadline reaches the bot a moment later, and ending on the dot
+ * would read a countdown's last-second "No" as consent and move the link while
+ * the poster's click spins. The buttons are taken off at the deadline so no
+ * new click starts; only ones already in flight land in this window.
+ */
+export const LATE_CLICK_MS = 2_000;
+
 /** {@link INDEFINITE_PROMPT_MS} as command copy reads it, so the two cannot drift. */
 export const INDEFINITE_PROMPT_LABEL = `${INDEFINITE_PROMPT_MS / 3_600_000} hours`;
 
@@ -56,11 +70,21 @@ export interface ChoiceOutcome {
    */
   prompted: boolean;
   /**
-   * Whether shutdown closed the prompt before it was answered or ran out,
-   * which a countdown must not read as consent either - see {@link isApproved}.
+   * Whether shutdown, or the deletion of the message it asks about, closed
+   * the prompt before it was answered or ran out, which a countdown must not
+   * read as consent either - see {@link isApproved}.
    */
   interrupted?: boolean;
+  /**
+   * Takes the prompt down. A prompt held as a progress note (see
+   * `holdPrompt`) stays until this is called; for any other it is already
+   * gone and this does nothing. Safe to call more than once.
+   */
+  dismiss: () => Promise<void>;
 }
+
+/** {@link ChoiceOutcome.dismiss} for a prompt with nothing left to take down. */
+const NOTHING_TO_DISMISS = async (): Promise<void> => {};
 
 /**
  * Reads a prompt's outcome against its plan. A countdown moves the link
@@ -72,7 +96,10 @@ export interface ChoiceOutcome {
  * @param outcome - What {@link requestChoice} returned.
  * @returns Whether to go ahead with the move.
  */
-export function isApproved(plan: ApprovalPlan, outcome: ChoiceOutcome): boolean {
+export function isApproved(
+  plan: ApprovalPlan,
+  outcome: Pick<ChoiceOutcome, "choice" | "prompted" | "interrupted">,
+): boolean {
   if (outcome.interrupted) return false;
   return plan.approveOnTimeout
     ? outcome.prompted && outcome.choice !== "no"
@@ -81,16 +108,24 @@ export function isApproved(plan: ApprovalPlan, outcome: ChoiceOutcome): boolean 
 
 /**
  * Acknowledges a click: a private reply when the button has one to give, else
- * clears the prompt's buttons. Replies rather than updates - `update` makes the
- * prompt this interaction's original response, which the cleanup then deletes,
- * dropping any later `followUp` against it.
+ * clears the prompt's buttons, swapping in the progress text when the choice
+ * holds the prompt. A private reply is sent rather than an update - `update`
+ * makes the prompt this interaction's original response, which the cleanup
+ * then deletes, dropping any later `followUp` against it.
  * @param i - The click to acknowledge.
  * @param [privateReply] - Ephemeral text for this button, if it has any.
+ * @param [progress] - Text replacing the question while the prompt is held.
  * @returns A promise that resolves once the response is sent or dropped.
  */
-async function answerClick(i: ButtonInteraction, privateReply?: string): Promise<void> {
+async function answerClick(
+  i: ButtonInteraction,
+  privateReply?: string,
+  progress?: string,
+): Promise<void> {
   if (privateReply === undefined) {
-    await i.update({ components: [] }).catch(() => {});
+    await i
+      .update(progress === undefined ? { components: [] } : { content: progress, components: [] })
+      .catch(() => {});
     return;
   }
   // Embeds suppressed so a bare link reply stays one line, not a preview card.
@@ -102,7 +137,7 @@ async function answerClick(i: ButtonInteraction, privateReply?: string): Promise
 
 /**
  * Ask `author` to pick one of `buttons` in `channel`.
- * - Only `author` clicks are accepted; everyone else's are ignored.
+ * - Only `author` clicks count; anyone else is told privately it isn't theirs.
  * - `grace: "instant"` resolves to `opts.instantChoice` without showing UI.
  *   `"disabled"` waits {@link INDEFINITE_PROMPT_MS} rather than on a grace.
  * - A button in `opts.privateReplies` answers the clicker ephemerally.
@@ -110,6 +145,8 @@ async function answerClick(i: ButtonInteraction, privateReply?: string): Promise
  *   is false, in which case the buttons are stripped so it cannot be clicked
  *   later. `"disabled"` only lengthens the wait; once answered the question
  *   means nothing, so it goes like any other.
+ * - A choice in `opts.holdPrompt` (or running out, with `opts.holdOnTimeout`)
+ *   keeps the prompt up as a progress note until the outcome's `dismiss`.
  * @param channel - Target channel for the prompt.
  * @param author - The only user whose clicks count.
  * @param buttons - The choices to offer, in display order.
@@ -130,7 +167,7 @@ export async function requestChoice(
   // Instant path: resolve without showing UI
   if (grace === "instant") {
     log.debug("instant choice", { channelId: channel.id, userId: author.id });
-    return { choice: opts.instantChoice ?? null, prompted: false };
+    return { choice: opts.instantChoice ?? null, prompted: false, dismiss: NOTHING_TO_DISMISS };
   }
 
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -153,7 +190,7 @@ export async function requestChoice(
       channelId: channel.id,
       userId: author.id,
     });
-    return { choice: null, prompted: false };
+    return { choice: null, prompted: false, dismiss: NOTHING_TO_DISMISS };
   }
 
   // Collector config
@@ -170,17 +207,30 @@ export async function requestChoice(
   // response. Park it here for "end" to await.
   let answered: Promise<void> = Promise.resolve();
 
+  // No `max`: other people's clicks are collected too, so they can be told
+  // the prompt isn't theirs instead of seeing "This interaction failed". The
+  // author's click stops the collector itself.
   const collector = msg.createMessageComponentCollector({
     componentType: ComponentType.Button,
-    max: 1,
-    time,
-    filter: (i: ButtonInteraction) => i.user.id === author.id && ids.has(i.customId),
+    time: time + LATE_CLICK_MS,
+    filter: (i: ButtonInteraction) => ids.has(i.customId),
   });
+  // Deadline reached: stop new clicks, but leave the collector open for any
+  // already sent (see LATE_CLICK_MS)
+  const deadline = setTimeout(() => {
+    if (choice === null) void msg.edit({ components: [] }).catch(() => {});
+  }, time);
 
   collector.on("collect", (i: ButtonInteraction) => {
+    if (i.user.id !== author.id) {
+      void respond(i, { content: "This prompt isn't for you.", flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (choice !== null) return;
     choice = i.customId;
     log.debug("choice click", { userId: i.user.id, choice: i.customId });
-    answered = answerClick(i, opts.privateReplies?.[i.customId]);
+    answered = answerClick(i, opts.privateReplies?.[i.customId], opts.holdPrompt?.[i.customId]);
+    collector.stop("answered");
   });
 
   // Recorded until it closes, so shutdown can close it too and a crash leaves
@@ -189,31 +239,80 @@ export async function requestChoice(
   const closed = new Promise<void>((resolve) => {
     markClosed = resolve;
   });
+
+  // A held prompt stays tracked until dismissed, so shutdown (or its source
+  // being deleted) mid-move still takes it down, and a crash leaves it on
+  // disk for the next start's sweep
+  let held = false;
+  let dismissed: Promise<void> | null = null;
+  const dismiss = (): Promise<void> => {
+    // Never rejects: a caller awaiting it mid-move must not see a finished
+    // move turn into an error, and shutdown must always see it close
+    dismissed ??= (async () => {
+      try {
+        await msg.delete().catch(() => {});
+        log.debug("prompt deleted", { messageId: msg.id });
+        untrackPrompt(channel.guildId, msg.id);
+      } catch (err) {
+        log.warn("could not forget prompt", {
+          messageId: msg.id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        markClosed();
+      }
+    })();
+    return dismissed;
+  };
   trackPrompt(
     channel.guildId,
     msg.id,
     { channelId: channel.id, autoDelete },
-    { stop: () => collector.stop(PROMPT_SHUTDOWN_REASON), closed },
+    {
+      // A held prompt is mid-move. Shutdown waits on it (closed resolves
+      // once the move dismisses it) rather than cut the move short; a deleted
+      // source takes it down at once, since the move re-checks and stops.
+      stop: (reason) => {
+        if (!held) collector.stop(reason);
+        else if (reason !== PROMPT_SHUTDOWN_REASON) void dismiss();
+      },
+      closed,
+    },
+    opts.sourceMessageId,
   );
 
   return new Promise((resolve) => {
     collector.on("end", async (_collected: unknown, reason: string) => {
+      clearTimeout(deadline);
       await answered;
+      const interrupted =
+        (reason === PROMPT_SHUTDOWN_REASON || reason === PROMPT_SOURCE_GONE_REASON) &&
+        choice === null;
+      const progress =
+        choice === null
+          ? interrupted
+            ? undefined
+            : opts.holdOnTimeout
+          : opts.holdPrompt?.[choice];
+      if (autoDelete && progress !== undefined) {
+        held = true;
+        // Written here even after a click's update, which may have failed and
+        // left the question and its buttons up
+        await msg.edit({ content: progress, components: [] }).catch(() => {});
+        log.debug("prompt held", { messageId: msg.id });
+        resolve({ choice, prompted: true, interrupted, dismiss });
+        return;
+      }
       if (autoDelete) {
-        await msg.delete().catch(() => {});
-        log.debug("prompt deleted", { messageId: msg.id });
+        await dismiss();
       } else {
         // If not auto-deleting, strip buttons so it can't be clicked later
         await msg.edit({ components: [] }).catch(() => {});
         log.debug("prompt buttons cleared", { messageId: msg.id });
+        untrackPrompt(channel.guildId, msg.id);
+        markClosed();
       }
-      untrackPrompt(channel.guildId, msg.id);
-      markClosed();
-      resolve({
-        choice,
-        prompted: true,
-        interrupted: reason === PROMPT_SHUTDOWN_REASON && choice === null,
-      });
+      resolve({ choice, prompted: true, interrupted, dismiss: NOTHING_TO_DISMISS });
     });
   });
 }

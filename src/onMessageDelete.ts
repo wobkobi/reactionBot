@@ -1,12 +1,13 @@
 // src/onMessageDelete.ts
 
-// Cleans up after a message deletion: bot replies tied to the deleted message
-// (e.g. slur GIF replies) are deleted with it, and when the deleted message was
-// a moved repost, its pointer tail and record are removed. Everything is looked
-// up from persisted stores, so it works for any age of message and across
-// restarts.
+// Cleans up after a message deletion: an open prompt about the message is
+// closed, bot replies tied to it (e.g. slur GIF replies) are deleted with it,
+// and when it was a moved repost, its pointer tail and record are removed.
+// Replies and reposts are looked up from persisted stores, so that part works
+// for any age of message and across restarts.
 
 import { appendDeletionLog } from "@/media/audit";
+import { stopPromptForSource } from "@/media/openPrompts";
 import { getRepost, removeRepost } from "@/media/repostStore";
 import { createLogger } from "@/utils/log";
 import { takeReplies } from "@/utils/replyStore";
@@ -23,6 +24,11 @@ const log = createLogger("core/onMessageDelete");
 export async function onMessageDelete(message: Message | PartialMessage): Promise<void> {
   const guildId = message.guildId;
   if (!guildId) return;
+
+  // A prompt still asking about this message is moot now
+  if (stopPromptForSource(message.id)) {
+    log.info("closed prompt for deleted message", { guildId }, { messageId: message.id });
+  }
 
   // Bot replies linked to the deleted message.
   for (const ref of takeReplies(guildId, message.id)) {

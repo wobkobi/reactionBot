@@ -3,6 +3,7 @@
 // The button an admin gets when a /kick or /join lands in the contest wait,
 // to push it through anyway.
 
+import { LATE_CLICK_MS } from "@/media/approval";
 import { createLogger } from "@/utils/log";
 import { respond } from "@/utils/respond";
 import {
@@ -59,13 +60,19 @@ export async function offerSkip(
   const reply = await interaction.fetchReply().catch(() => null);
   if (!reply) return;
 
+  // The button comes off when the wait ends, but a click already on its way
+  // still counts (see LATE_CLICK_MS)
+  const deadline = setTimeout(() => {
+    void interaction.editReply({ components: [] }).catch(() => undefined);
+  }, remainingMs);
   const click = await reply
     .awaitMessageComponent({
       componentType: ComponentType.Button,
-      time: remainingMs,
+      time: remainingMs + LATE_CLICK_MS,
       filter: (i) => i.user.id === interaction.user.id && i.customId === SKIP_BUTTON_ID,
     })
     .catch(() => null);
+  clearTimeout(deadline);
   if (!click) {
     await interaction.editReply({ components: [] }).catch(() => undefined);
     return;

@@ -180,8 +180,33 @@ export function saveData<T>(guildId: string, fileName: string, data: T): void {
   // truncated or empty JSON file in place.
   const tmpPath = `${filePath}.${process.pid}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf-8");
-  fs.renameSync(tmpPath, filePath);
+  renameWithRetry(tmpPath, filePath);
   log.debug("wrote json", { filePath });
+}
+
+/** Rename attempts before a lock is treated as real. */
+const RENAME_ATTEMPTS = 10;
+
+/**
+ * Renames a file, retrying briefly when Windows refuses with EPERM/EBUSY. A
+ * virus scanner or the indexer can hold a just-written file open for a few
+ * milliseconds, which fails the rename although nothing is wrong. Other
+ * platforms never hit the retry.
+ * @param from - The file to move.
+ * @param to - Where it goes, replacing what is there.
+ */
+function renameWithRetry(from: string, to: string): void {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if ((code !== "EPERM" && code !== "EBUSY") || attempt >= RENAME_ATTEMPTS) throw err;
+      // Synchronous on purpose: saveData is synchronous and callers rely on it
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, attempt * 10);
+    }
+  }
 }
 
 /**

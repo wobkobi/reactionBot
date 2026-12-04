@@ -235,6 +235,8 @@ export async function offerDefinition(message: Message<true>): Promise<boolean> 
         // The question is half the joke - leave it up whether or not it was
         // answered, with the buttons stripped once it closes.
         autoDelete: false,
+        // Deleting the message closes the question with it
+        sourceMessageId: message.id,
       },
     );
 
@@ -250,6 +252,9 @@ export async function offerDefinition(message: Message<true>): Promise<boolean> 
       .reply({
         content: option.reply.replaceAll("{user}", mention),
         allowedMentions: { users: [authorId], repliedUser: true },
+        // Gone since the click (e.g. moved by the media workflow): post the
+        // answer plainly rather than lose it
+        failIfNotExists: false,
       })
       .catch((err: unknown) => {
         log.warn("failed to post definition", {

@@ -48,7 +48,9 @@ import {
 import { matchAny } from "@/media/match";
 import {
   closeOpenPrompts,
+  markOwnDeletion,
   OPEN_PROMPTS_FILE,
+  stopPromptForSource,
   sweepStalePrompts,
   trackPrompt,
 } from "@/media/openPrompts";
@@ -64,7 +66,7 @@ import { handleDeletePostCommand } from "@/media/repostActions";
 import { findRepostForMessage, getRepost, removeRepost, saveRepost } from "@/media/repostStore";
 import { resolvePlanFor } from "@/media/settings";
 import { buildTransformedUrl, instagramPath, rewriteContent } from "@/media/transform";
-import { MediaSettings } from "@/media/types";
+import { ApprovalPlan, MediaSettings } from "@/media/types";
 import { buildFailureNotice, cleanPromptText, promptButtons } from "@/media/workflow";
 import { isFreshEdit } from "@/onMessage";
 import { checkReplyLimit } from "@/tracking/calm";
@@ -1217,6 +1219,102 @@ async function checkRepostOrdering(): Promise<void> {
 }
 
 /**
+ * Verifies a move whose original cannot be deleted. Deleted by the poster
+ * meanwhile: the copy comes back down and no pointer goes up. Refused for
+ * permissions: the copy stands, but with the original still there a pointer
+ * would only be a third copy.
+ */
+async function checkRepostDeleteFailure(): Promise<void> {
+  let copyRemoved = false;
+  const movedCopy = (): Promise<unknown> =>
+    Promise.resolve({
+      id: "moved1",
+      url: "https://discord.com/channels/1/2/3",
+      delete: async () => {
+        copyRemoved = true;
+      },
+    });
+  const failingDelete = (code: number, message: string): ReturnType<typeof fakeMove> => {
+    const move = fakeMove(movedCopy);
+    (move.original as unknown as { delete: () => Promise<never> }).delete = () =>
+      Promise.reject(apiError(code, message));
+    return move;
+  };
+
+  const gone = failingDelete(10008, "Unknown Message");
+  const goneOutcome = await repostWithOptionalStub(
+    gone.original,
+    "look https://fixupx.com/a/status/1",
+    gone.source,
+    gone.target,
+    true,
+  );
+  check(
+    "repost",
+    "an original deleted mid-move takes the copy down too",
+    goneOutcome.failure === "gone" && copyRemoved && !goneOutcome.stub,
+  );
+
+  copyRemoved = false;
+  const locked = failingDelete(50013, "Missing Permissions");
+  const lockedOutcome = await repostWithOptionalStub(
+    locked.original,
+    "look https://fixupx.com/a/status/1",
+    locked.source,
+    locked.target,
+    true,
+  );
+  check(
+    "repost",
+    "an original the bot cannot delete keeps the copy but gets no pointer",
+    lockedOutcome.moved?.id === "moved1" && !lockedOutcome.stub && !copyRemoved,
+  );
+}
+
+/**
+ * Verifies the held prompt leaves alongside the original, only once the copy
+ * is up, and stays when the copy could not be posted.
+ */
+async function checkRepostRemovesTogether(): Promise<void> {
+  const order: string[] = [];
+  const working = fakeMove(() => {
+    order.push("copy");
+    return Promise.resolve({ id: "moved1", url: "https://discord.com/channels/1/2/3" });
+  });
+  (working.original as unknown as { delete: () => Promise<void> }).delete = async () =>
+    void order.push("original");
+  await repostWithOptionalStub(
+    working.original,
+    "look https://fixupx.com/a/status/1",
+    working.source,
+    working.target,
+    true,
+    undefined,
+    async () => void order.push("prompt"),
+  );
+  check(
+    "repost",
+    "the prompt goes with the original, after the copy",
+    order[0] === "copy" && order.includes("original") && order.includes("prompt"),
+  );
+
+  let promptRemoved = false;
+  const broken = fakeMove(() => Promise.reject(new Error("content too long")));
+  await repostWithOptionalStub(
+    broken.original,
+    "look https://fixupx.com/a/status/1",
+    broken.source,
+    broken.target,
+    true,
+    undefined,
+    async () => {
+      promptRemoved = true;
+    },
+  );
+  check("repost", "a failed copy leaves the prompt to the caller", !promptRemoved);
+}
+
+/**
  * Verifies what a failed move reports and what it retries. A target that
  * refuses the bot refuses the attachment fallback in exactly the same way, so
  * spending a second request on it only delays telling the poster.
@@ -1318,6 +1416,26 @@ async function checkRepostFailureReporting(): Promise<void> {
   );
 }
 
+/** A stand-in component collector: "end" fires once, on the first stop. */
+type FakeCollector = EventEmitter & { stop: (reason?: string) => void };
+
+/**
+ * Builds a {@link FakeCollector}, which ends the way discord.js's does: once,
+ * with the reason it was stopped for.
+ * @returns The collector.
+ */
+function fakeCollector(): FakeCollector {
+  let ended = false;
+  const collector: FakeCollector = Object.assign(new EventEmitter(), {
+    stop: (reason = "user") => {
+      if (ended) return;
+      ended = true;
+      collector.emit("end", new Map(), reason);
+    },
+  });
+  return collector;
+}
+
 /**
  * Runs one prompt to its end in a stub channel and reports what became of it.
  * The collector clicks (or not) and ends on the next tick, as Discord's would
@@ -1341,11 +1459,11 @@ async function promptFate(
       if (fate === "untouched") fate = "stripped";
     },
     createMessageComponentCollector: () => {
-      const collector = new EventEmitter();
+      const collector = fakeCollector();
       setImmediate(() => {
         if (click)
           collector.emit("collect", { customId: click, user: author, update: async () => {} });
-        collector.emit("end");
+        collector.stop("time");
       });
       return collector;
     },
@@ -1390,6 +1508,316 @@ async function checkPromptCleanup(): Promise<void> {
     "a prompt asked to stay keeps its text",
     (await promptFate({ grace: "disabled", autoDelete: false }, "no")) === "stripped",
   );
+}
+
+/**
+ * Verifies a click sent just before the deadline but arriving after it still
+ * counts, so a countdown's last-second "No" does not move the link, and that
+ * the buttons come off at the deadline itself.
+ * @returns A promise that resolves once the case has run.
+ */
+async function checkLateClick(): Promise<void> {
+  const grace = 20;
+  const author = { id: "u1" };
+  const events: string[] = [];
+  let listenFor = 0;
+  const msg = {
+    id: "prompt-late",
+    delete: async () => void events.push("deleted"),
+    edit: async () => void events.push("stripped"),
+    createMessageComponentCollector: (opts: { time: number }) => {
+      listenFor = opts.time;
+      const collector = fakeCollector();
+      // Lands after the deadline, inside the late window
+      setTimeout(() => {
+        events.push("click");
+        collector.emit("collect", { customId: "no", user: author, update: async () => {} });
+        collector.stop("time");
+      }, grace + 30);
+      return collector;
+    },
+  };
+  const channel = {
+    id: "c1",
+    guildId: "__smoketest__",
+    send: async () => msg,
+  } as unknown as GuildTextBasedChannel;
+  try {
+    const outcome = await requestChoice(
+      channel,
+      author as never,
+      [{ id: "no", label: "No", style: 4 }],
+      { grace },
+    );
+    check(
+      "approval",
+      "a click arriving just after the deadline still counts",
+      outcome.choice === "no" && listenFor > grace,
+    );
+    check(
+      "approval",
+      "buttons come off at the deadline, before a late click lands",
+      events[0] === "stripped" && events[1] === "click",
+    );
+  } finally {
+    rmSync(path.join(ROOT, "data", "__smoketest__"), { recursive: true, force: true });
+  }
+}
+
+/** Numbers the stub prompts {@link promptChannel} posts. */
+let promptSeq = 0;
+
+/**
+ * Builds a stub channel whose one prompt message uses the given collector.
+ * @param collector - The collector the prompt gets.
+ * @param onDelete - Called when the prompt is deleted.
+ * @returns The channel to pass to requestChoice.
+ */
+function promptChannel(collector: FakeCollector, onDelete = (): void => {}): GuildTextBasedChannel {
+  promptSeq += 1;
+  const msg = {
+    // Unique per prompt: open prompts are tracked by message ID
+    id: `prompt-${promptSeq}`,
+    delete: async () => onDelete(),
+    edit: async () => {},
+    createMessageComponentCollector: () => collector,
+  };
+  return {
+    id: "c1",
+    guildId: "__smoketest__",
+    send: async () => msg,
+  } as unknown as GuildTextBasedChannel;
+}
+
+/**
+ * Verifies deleting the message a prompt asks about closes the prompt, and that
+ * a countdown reads that as no rather than as running out.
+ * @returns A promise that resolves once the case has run.
+ */
+async function checkPromptSourceGone(): Promise<void> {
+  const author = { id: "u1" };
+  let deleted = false;
+  const collector = fakeCollector();
+  const channel = promptChannel(collector, () => {
+    deleted = true;
+  });
+  try {
+    const pending = requestChoice(channel, author as never, [{ id: "no", label: "No", style: 4 }], {
+      grace: 30_000,
+      sourceMessageId: "orig-source",
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    const stopped = stopPromptForSource("orig-source");
+    const outcome = await pending;
+    const countdown: ApprovalPlan = {
+      autoApprove: false,
+      timeoutMs: 30_000,
+      persistIndefinitely: false,
+      approveOnTimeout: true,
+      promptText: "",
+    };
+    check(
+      "approval",
+      "deleting the message closes its prompt",
+      stopped && deleted && outcome.interrupted === true,
+    );
+    check(
+      "approval",
+      "a countdown does not move a deleted message",
+      !isApproved(countdown, outcome),
+    );
+    check(
+      "approval",
+      "a message with no prompt has nothing to close",
+      !stopPromptForSource("orig-source"),
+    );
+
+    // Two questions about one message: deleting it closes both, unless the
+    // bot is the one deleting it
+    const ask = (collector: FakeCollector, source: string): ReturnType<typeof requestChoice> =>
+      requestChoice(
+        promptChannel(collector),
+        author as never,
+        [{ id: "no", label: "No", style: 4 }],
+        {
+          grace: 30_000,
+          sourceMessageId: source,
+        },
+      );
+    const pair = [fakeCollector(), fakeCollector()];
+    const asked = pair.map((c) => ask(c, "orig-both"));
+    await new Promise((resolve) => setImmediate(resolve));
+    const closedBoth = stopPromptForSource("orig-both");
+    const bothInterrupted = (await Promise.all(asked)).every((o) => o.interrupted === true);
+    check(
+      "approval",
+      "deleting a message closes every question about it",
+      closedBoth && bothInterrupted,
+    );
+
+    const own = fakeCollector();
+    const ownAsked = ask(own, "orig-own");
+    await new Promise((resolve) => setImmediate(resolve));
+    markOwnDeletion("orig-own");
+    const ownStopped = stopPromptForSource("orig-own");
+    own.stop("time");
+    await ownAsked;
+    check("approval", "the bot's own delete leaves other questions open", !ownStopped);
+  } finally {
+    rmSync(path.join(ROOT, "data", "__smoketest__"), { recursive: true, force: true });
+  }
+}
+
+/**
+ * Verifies a go-ahead keeps the prompt up as a progress note until the caller
+ * dismisses it, whether it came from a click or a countdown running out, and
+ * that shutdown still takes a held prompt down.
+ * @returns A promise that resolves once every case has run.
+ */
+async function checkHeldPrompt(): Promise<void> {
+  const author = { id: "u1" };
+  const guild = "__smoketest__";
+  const isOpen = (id: string): boolean => {
+    const file = path.join(ROOT, "data", guild, OPEN_PROMPTS_FILE);
+    return existsSync(file) && id in (JSON.parse(readFileSync(file, "utf-8")) as object);
+  };
+  /**
+   * Runs one held prompt up to its resolution.
+   * @param id - Prompt message ID.
+   * @param end - Ends it: a click, or running out.
+   * @returns What became of the prompt, and the outcome.
+   */
+  const run = async (
+    id: string,
+    end: (collector: FakeCollector) => void,
+  ): Promise<{
+    texts: string[];
+    deleted: () => boolean;
+    outcome: Awaited<ReturnType<typeof requestChoice>>;
+  }> => {
+    const texts: string[] = [];
+    let deleted = false;
+    const collector = fakeCollector();
+    const msg = {
+      id,
+      delete: async () => {
+        deleted = true;
+      },
+      edit: async (o: { content?: string }) => {
+        if (o.content) texts.push(o.content);
+      },
+      createMessageComponentCollector: () => collector,
+    };
+    const channel = { id: "c1", guildId: guild, send: async () => msg };
+    const pending = requestChoice(
+      channel as unknown as GuildTextBasedChannel,
+      author as never,
+      [
+        { id: "yes", label: "Move", style: 3 },
+        { id: "no", label: "Cancel", style: 4 },
+      ],
+      { grace: 30_000, holdPrompt: { yes: "Moving..." }, holdOnTimeout: "Moving..." },
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    end(collector);
+    return { texts, deleted: () => deleted, outcome: await pending };
+  };
+
+  try {
+    let clickText: string | undefined;
+    const clicked = await run("held-click", (collector) => {
+      collector.emit("collect", {
+        customId: "yes",
+        user: author,
+        update: async (o: { content?: string }) => {
+          clickText = o.content;
+        },
+      });
+    });
+    check(
+      "approval",
+      "a go-ahead click swaps in the progress text and leaves the prompt up",
+      clicked.outcome.choice === "yes" &&
+        clickText === "Moving..." &&
+        !clicked.deleted() &&
+        isOpen("held-click"),
+    );
+    await clicked.outcome.dismiss();
+    check(
+      "approval",
+      "dismissing a held prompt deletes and forgets it",
+      clicked.deleted() && !isOpen("held-click"),
+    );
+
+    const ranOut = await run("held-timeout", (collector) => collector.stop("time"));
+    check(
+      "approval",
+      "a countdown running out shows the progress text and holds",
+      ranOut.texts.includes("Moving...") && !ranOut.deleted(),
+    );
+    // Shutdown waits for a held prompt's move to finish and dismiss it
+    const closing = closeOpenPrompts(1_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    const waited = !ranOut.deleted();
+    await ranOut.outcome.dismiss();
+    const left = await closing;
+    check(
+      "approval",
+      "shutdown waits for a held prompt's move, then it is gone",
+      waited && left === 0 && ranOut.deleted() && !isOpen("held-timeout"),
+    );
+
+    const refused = await run("held-no", (collector) => {
+      collector.emit("collect", { customId: "no", user: author, update: async () => {} });
+    });
+    check("approval", "a refusal is not held", refused.deleted() && !isOpen("held-no"));
+  } finally {
+    rmSync(path.join(ROOT, "data", guild), { recursive: true, force: true });
+  }
+}
+
+/**
+ * Verifies a click from someone other than the poster is answered privately
+ * and leaves the prompt open for the poster.
+ * @returns A promise that resolves once the case has run.
+ */
+async function checkStrangerClick(): Promise<void> {
+  const author = { id: "u1" };
+  let strangerAnswered = false;
+  const collector = fakeCollector();
+  let endReason: string | null = null;
+  collector.on("end", (_c: unknown, reason: string) => {
+    endReason ??= reason;
+  });
+  try {
+    const pending = requestChoice(
+      promptChannel(collector),
+      author as never,
+      [{ id: "no", label: "No", style: 4 }],
+      { grace: 30_000 },
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    collector.emit("collect", {
+      customId: "no",
+      user: { id: "u2" },
+      deferred: false,
+      replied: false,
+      reply: async () => {
+        strangerAnswered = true;
+      },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    const stillOpen = endReason === null;
+    collector.stop("time");
+    const outcome = await pending;
+    check(
+      "approval",
+      "someone else's click is answered and leaves the prompt open",
+      strangerAnswered && stillOpen && outcome.choice === null,
+    );
+  } finally {
+    rmSync(path.join(ROOT, "data", "__smoketest__"), { recursive: true, force: true });
+  }
 }
 
 /**
@@ -4913,9 +5341,15 @@ void (async () => {
     checkRepostContent();
     checkFixLinks();
     await checkRepostOrdering();
+    await checkRepostDeleteFailure();
+    await checkRepostRemovesTogether();
     await checkRepostFailureReporting();
     checkEditFreshness();
     await checkPromptCleanup();
+    await checkLateClick();
+    await checkPromptSourceGone();
+    await checkStrangerClick();
+    await checkHeldPrompt();
     await checkPromptShutdown();
     checkMediaChannelPermissions();
     checkGuildSeeding();
