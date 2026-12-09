@@ -126,7 +126,7 @@ export async function repostWithOptionalStub(
   // Post the rewrite (with the embeddable link) so Discord renders the embed.
   // Empty allowedMentions: the author's @ renders in the text without pinging.
   // No components: editing and deleting are author-only right-click entries
-  // (Apps > Edit post / Delete post), so the post carries no button row.
+  // (Apps > Edit / Delete), so the post carries no button row.
   const payload = {
     content: buildMovedContent(authorMention, rewrittenText, caption),
     allowedMentions: { parse: [] },

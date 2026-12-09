@@ -1,7 +1,7 @@
 // src/media/repostActions.ts
 
 // Author-only edit/delete of moved messages, reached by right-clicking the post
-// or its pointer stub (Apps > Edit post / Delete post). Edit post also switches
+// or its pointer stub (Apps > Edit / Delete). Edit also switches
 // the link's embed style.
 // Resolved against the persisted repost records, not in-memory collectors, so
 // they keep working across restarts. Older posts still carrying a button row
@@ -21,6 +21,7 @@ import { respond } from "@/utils/respond";
 import {
   ButtonInteraction,
   GuildTextBasedChannel,
+  InteractionType,
   LabelBuilder,
   Message,
   MessageContextMenuCommandInteraction,
@@ -56,7 +57,7 @@ const TOGGLE_INPUT_ID = "repost:toggleinput";
 const EDIT_MAX_LENGTH = 1_900;
 
 /**
- * Longest the Edit post command waits on fetching the post before giving up,
+ * Longest the Edit command waits on fetching the post before giving up,
  * leaving room inside the 3s it has to open the modal.
  */
 const MODAL_FETCH_MS = 2_000;
@@ -80,6 +81,26 @@ async function notify(interaction: RepliableInteraction, content: string): Promi
     flags: MessageFlags.Ephemeral,
     allowedMentions: { parse: [] },
   });
+}
+
+/**
+ * Whether the message is this bot's public answer to a slash or context-menu
+ * command (a /fix or Fix reply) that the caller ran. Those carry no
+ * repost record, so the record lookup alone would refuse them.
+ * @param interaction - The context-menu interaction, for the caller and bot.
+ * @param message - The right-clicked message.
+ * @returns True when the caller may take the message down as their own.
+ */
+function isCallersCommandReply(
+  interaction: MessageContextMenuCommandInteraction,
+  message: Message,
+): boolean {
+  const meta = message.interactionMetadata;
+  return (
+    message.author.id === interaction.client.user.id &&
+    meta?.type === InteractionType.ApplicationCommand &&
+    meta.user.id === interaction.user.id
+  );
 }
 
 /**
@@ -352,8 +373,9 @@ function applyStylePicks(
 }
 
 /**
- * Handles the "Delete post" context-menu command: removes the moved post and
- * its stub, for the original author only.
+ * Handles the "Delete" context-menu command: removes the moved post and
+ * its stub, for the original author only. Also removes the bot's reply to a
+ * command the caller ran, such as /fix, which has no record to check against.
  * @param interaction - The context-menu interaction.
  * @returns A promise that resolves once the delete is handled.
  */
@@ -361,6 +383,15 @@ export async function handleDeletePostCommand(
   interaction: MessageContextMenuCommandInteraction,
 ): Promise<void> {
   if (!interaction.inGuild()) return;
+  if (isCallersCommandReply(interaction, interaction.targetMessage)) {
+    const removed = await interaction.targetMessage.delete().then(
+      () => true,
+      () => false,
+    );
+    await notify(interaction, removed ? "🗑️ Deleted." : "⚠️ Couldn't delete that message.");
+    if (removed) log.info("caller deleted command reply", { guildId: interaction.guildId });
+    return;
+  }
   const owned = await resolveOwnedRepost(
     interaction,
     interaction.guildId,
@@ -375,7 +406,7 @@ export async function handleDeletePostCommand(
 }
 
 /**
- * Handles the "Edit post" context-menu command: opens the edit modal for the
+ * Handles the "Edit" context-menu command: opens the edit modal for the
  * original author only.
  * @param interaction - The context-menu interaction.
  * @returns A promise that resolves once the modal is shown or the refusal sent.
@@ -384,6 +415,13 @@ export async function handleEditPostCommand(
   interaction: MessageContextMenuCommandInteraction,
 ): Promise<void> {
   if (!interaction.inGuild()) return;
+  if (isCallersCommandReply(interaction, interaction.targetMessage)) {
+    await notify(
+      interaction,
+      "⚠️ Command replies can't be edited - use Delete and run the command again.",
+    );
+    return;
+  }
   const owned = await resolveOwnedRepost(
     interaction,
     interaction.guildId,
@@ -457,7 +495,7 @@ export async function handleRepostEditModal(interaction: ModalSubmitInteraction)
 
   const typed = interaction.fields.getTextInputValue(EDIT_INPUT_ID).trim();
   if (!typed) {
-    await notify(interaction, "⚠️ The post can't be empty - use Delete post instead.");
+    await notify(interaction, "⚠️ The post can't be empty - use Delete instead.");
     return;
   }
   const newText = applyStylePicks(interaction, typed, owned.record.authorId);

@@ -49,7 +49,7 @@ export function buildHelpFields(
       fields.push({
         name: json.name,
         value:
-          json.name === "Fix links"
+          json.name === "Fix"
             ? `Right-click any message, even in DMs > Apps > \`${json.name}\``
             : `Right-click a moved post or its pointer > Apps > \`${json.name}\``,
         inline: false,

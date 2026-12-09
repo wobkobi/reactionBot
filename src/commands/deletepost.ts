@@ -13,12 +13,12 @@ import {
  * on the pointer stub left in the channel it came from; both go together.
  */
 export const data = new ContextMenuCommandBuilder()
-  .setName("Delete post")
+  .setName("Delete")
   .setType(ApplicationCommandType.Message)
   .setContexts(InteractionContextType.Guild);
 
 /**
- * Executes "Delete post": removes the moved post and its stub for the original
+ * Executes "Delete": removes the moved post and its stub for the original
  * author.
  * @param interaction - The context-menu interaction.
  * @returns A promise that resolves when the delete is handled.
