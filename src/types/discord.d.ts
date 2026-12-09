@@ -16,7 +16,7 @@ import {
 
 /**
  * Either kind of command Discord dispatches to `execute`: a slash command, or
- * a right-click entry on a message (Apps > Edit post / Delete post).
+ * a right-click entry on a message (Apps > Edit / Delete).
  */
 export type CommandInteractionOfAnyKind =
   ChatInputCommandInteraction | MessageContextMenuCommandInteraction;

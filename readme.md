@@ -114,15 +114,15 @@ actually run, marking admin entries 🔒.
 | `/fix <text>`                                          | Post your text with its links fixed; works in DMs too         |
 | `/help`                                                | List the commands you can run                                 |
 
-Right-click a moved post or its pointer, then **Apps > Edit post** or **Delete post**. Author only.
+Right-click a moved post or its pointer, then **Apps > Edit** or **Delete**. Author only.
 
-Right-click any message, then **Apps > Fix links** to reply with its links rewritten to embeddable
+Right-click any message, then **Apps > Fix** to reply with its links rewritten to embeddable
 mirrors, or send your own with **`/fix <text>`**, which posts your text with its links fixed. Add
 the bot to your own account (Developer Portal > Installation > User Install) and both work in DMs,
 group DMs and servers the bot isn't in, where it can't read messages on its own.
 
-On an X, Bluesky or TikTok post, **Edit post** also has dropdowns for how the link embeds. X and
-Bluesky: full embed, media only, text only, combined images, direct media or old embed, plus English
+On an X, Bluesky or TikTok post, **Edit** also has dropdowns for how the link embeds. X and Bluesky:
+full embed, media only, text only, combined images, direct media or old embed, plus English
 translation on or off. TikTok: video only, with caption or full embed, plus high quality on or off
 (some devices can't play it).
 

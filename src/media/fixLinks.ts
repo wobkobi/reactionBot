@@ -1,6 +1,6 @@
 // src/media/fixLinks.ts
 
-// Fixes every link in a piece of text at once, for the "Fix links" right-click
+// Fixes every link in a piece of text at once, for the "Fix" right-click
 // command and /fix. Reuses the server workflow's matching and rewriting, but
 // per link rather than first-match-only, and with no prompts or reposts.
 

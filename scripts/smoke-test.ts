@@ -1055,7 +1055,7 @@ async function checkInstagramCaptions(): Promise<void> {
   );
 }
 
-/** Verifies which messages "Fix links" treats as having something to fix. */
+/** Verifies which messages "Fix" treats as having something to fix. */
 function checkFixLinks(): void {
   check("fix-links", "an X link is fixable", hasFixableLinks("look https://x.com/u/status/1"));
   check(
@@ -2161,8 +2161,8 @@ function checkRepostStore(): void {
   // The two right-click entries must register as message commands; a wrong
   // type silently never appears in the Apps menu.
   for (const [label, json] of [
-    ["Edit post", editPost.toJSON()],
-    ["Delete post", deletePost.toJSON()],
+    ["Edit", editPost.toJSON()],
+    ["Delete", deletePost.toJSON()],
   ] as const) {
     check(
       "repost",
@@ -3538,12 +3538,12 @@ async function checkDeleteSurvivesRefusedNotice(): Promise<void> {
       inGuild: () => true,
       guildId: guild,
       user: { id: "u1" },
-      targetMessage: { id: "moved1" },
+      targetMessage: { id: "moved1", author: { id: "u1" } },
       createdTimestamp: Date.now() - 4_000,
       deferred: false,
       replied: false,
       isCommand: () => true,
-      commandName: "Delete post",
+      commandName: "Delete",
       isMessageComponent: () => false,
       isModalSubmit: () => false,
       // Discord has forgotten the interaction, so every response is refused.
@@ -3554,7 +3554,10 @@ async function checkDeleteSurvivesRefusedNotice(): Promise<void> {
       },
       // The moved message is gone from the cache; the delete has to carry on
       // without it.
-      client: { channels: { fetch: () => Promise.reject(new Error("Unknown Channel")) } },
+      client: {
+        user: { id: "bot" },
+        channels: { fetch: () => Promise.reject(new Error("Unknown Channel")) },
+      },
     } as unknown as MessageContextMenuCommandInteraction;
 
     let threw = false;

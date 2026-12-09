@@ -13,12 +13,12 @@ import {
  * on the pointer stub left in the channel it came from.
  */
 export const data = new ContextMenuCommandBuilder()
-  .setName("Edit post")
+  .setName("Edit")
   .setType(ApplicationCommandType.Message)
   .setContexts(InteractionContextType.Guild);
 
 /**
- * Executes "Edit post": opens the edit modal for the original author.
+ * Executes "Edit": opens the edit modal for the original author.
  * @param interaction - The context-menu interaction.
  * @returns A promise that resolves when the modal is shown or the refusal sent.
  */

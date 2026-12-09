@@ -14,7 +14,7 @@ const log = createLogger("commands/fix");
 
 /**
  * /fix <text>: posts the text with its links rewritten to embeddable mirrors.
- * The send-it-yourself counterpart of the "Fix links" right-click entry, and
+ * The send-it-yourself counterpart of the "Fix" right-click entry, and
  * installable to a user account the same way, so it works in DMs too.
  */
 export const data = new SlashCommandBuilder()

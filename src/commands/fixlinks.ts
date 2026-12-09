@@ -46,12 +46,12 @@ function linkListText(fixed: FixedLinks): string {
 }
 
 /**
- * Right-click > Apps > Fix links. Installable to a user account as well as a
+ * Right-click > Apps > Fix. Installable to a user account as well as a
  * server, so it works in DMs and group DMs, where the bot cannot see messages
  * on its own and only gets the one it is invoked on.
  */
 export const data = new ContextMenuCommandBuilder()
-  .setName("Fix links")
+  .setName("Fix")
   .setType(ApplicationCommandType.Message)
   .setIntegrationTypes(
     ApplicationIntegrationType.GuildInstall,
@@ -64,7 +64,7 @@ export const data = new ContextMenuCommandBuilder()
   );
 
 /**
- * Executes "Fix links": replies under the message with its links rewritten to
+ * Executes "Fix": replies under the message with its links rewritten to
  * embeddable mirrors, visible to everyone in the chat. Nothing-to-fix answers
  * go only to the person asking, so a misclick leaves no trace in the chat.
  * @param interaction - The context-menu interaction.
