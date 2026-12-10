@@ -2349,7 +2349,41 @@ function checkReactions(): void {
   check(
     "flags",
     "names that are usually people or pronouns flag nothing",
-    flags("us chad jordan georgia") === "",
+    flags("us jordan georgia") === "",
+  );
+  check("flags", "chad flags the country", flags("off to chad") === "🇹🇩");
+  check("flags", "american samoa is not plain Samoa", flags("american samoa") === "🇦🇸");
+  check(
+    "flags",
+    "official names and dotted short forms flag",
+    flags("russian federation") === "🇷🇺" && flags("back in the U.S. now") === "🇺🇸",
+  );
+  check(
+    "flags",
+    "skipped names flag through their long forms",
+    flags("republic of georgia") === "🇬🇪" && flags("republic of guinea bissau") === "🇬🇼",
+  );
+  check(
+    "flags",
+    "republic of china is Taiwan, people's republic is China",
+    flags("republic of china") === "🇹🇼" && flags("People's Republic of China") === "🇨🇳",
+  );
+  check(
+    "flags",
+    "territories and unions get their own flags",
+    flags("us virgin islands") === "🇻🇮" &&
+      flags("faroe islands") === "🇫🇴" &&
+      flags("european union") === "🇪🇺",
+  );
+  check(
+    "flags",
+    "DPRK names flag North Korea, not Korea",
+    flags("the DPRK") === "🇰🇵" && flags("Democratic People's Republic of Korea") === "🇰🇵",
+  );
+  check(
+    "flags",
+    "DRC names flag only the DRC",
+    flags("democratic republic of congo") === "🇨🇩" && flags("Dominican Republic of Congo") === "🇨🇩",
   );
   check("flags", "accents and apostrophes are folded", flags("Côte d'Ivoire") === "🇨🇮");
   check("flags", "UK nations get their own flags", flags("england v wales") === "🏴󠁧󠁢󠁥󠁮󠁧󠁿 🏴󠁧󠁢󠁷󠁬󠁳󠁿");
