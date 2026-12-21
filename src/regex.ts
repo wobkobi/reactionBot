@@ -19,6 +19,11 @@ export const TWITTER_X_REGEX: RegExp =
 export const INSTAGRAM_REGEX: RegExp =
   /https?:\/\/(?:www\.)?(?:instagram\.com|instagr\.am)\/(?<id>(?:p|reel|reels|tv)\/[\w-]+)\/?(?:\?(?:[^\s#]*&)?img_index=(?<slide>\d+)[^\s#]*)?/i;
 
+// Share short links (/share/<code>, also /share/reel/<code> and /share/p/<code>)
+// name no post; Instagram's redirect does, so the workflow resolves them first.
+export const INSTAGRAM_SHARE_REGEX: RegExp =
+  /https?:\/\/(?:www\.)?instagram\.com\/share\/(?<id>(?:(?:reel|p)\/)?[\w-]+)\/?/i;
+
 export const REDDIT_COMMENTS_REGEX: RegExp =
   /https?:\/\/(?:(?:www|old|new)\.)?reddit\.com\/(?<id>r\/[^/\s]+\/comments\/[a-z0-9]+[^?\s]*)/i;
 

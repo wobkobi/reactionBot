@@ -5,12 +5,7 @@
 // for FxEmbed a language segment), so the current style is parsed back out of
 // the posted URL and nothing extra is stored per post.
 
-import {
-  FRONTENDS,
-  FXEMBED_TRANSLATE_TO,
-  TWITTER_HOSTS,
-  twitterFrontendFor,
-} from "@/media/transform";
+import { FRONTENDS, FXEMBED_TRANSLATE_TO } from "@/media/transform";
 
 /** Frontend families with switchable styles. */
 export type StyleFamily = "x" | "bluesky" | "tiktok";
@@ -22,10 +17,7 @@ export interface StyleOption {
   description: string;
 }
 
-/**
- * FxEmbed's subdomain flags (fixupx, fxbsky). The cunnyx mirror serves none
- * of them, so a cunnyx link that leaves the full embed moves to fixupx.
- */
+/** FxEmbed's subdomain flags (fixupx, fxbsky). */
 const FXEMBED_STYLES: readonly StyleOption[] = [
   { value: "", label: "Full embed", description: "Text, media and author" },
   { value: "g", label: "Media only", description: "Media and author, no text" },
@@ -88,7 +80,7 @@ export interface StyledLink {
  */
 function splitHost(hostname: string): { family: StyleFamily; flags: string[] } | null {
   const bases: Array<[StyleFamily, string]> = [
-    ...TWITTER_HOSTS.map((h): [StyleFamily, string] => ["x", h]),
+    ["x", FRONTENDS.twitter],
     ["bluesky", FRONTENDS.bluesky],
     ["tiktok", FRONTENDS.tiktok],
   ];
@@ -138,31 +130,18 @@ export function findStyledLink(text: string): StyledLink | null {
 }
 
 /**
- * Builds the link for a chosen style. An X link on the full embed goes back
- * to the poster's own frontend (their cunnyx override, say); any other style
- * needs fixupx, the only X frontend serving the flags.
+ * Builds the link for a chosen style.
  * @param link - The link as found by {@link findStyledLink}.
  * @param style - The style flag to switch to, "" for the full embed.
  * @param toggle - Whether translation (FxEmbed) or high quality (TikTok) is on.
- * @param [authorId] - Discord ID of the poster, for their X frontend.
  * @returns The new URL.
  */
-export function buildStyledUrl(
-  link: StyledLink,
-  style: string,
-  toggle: boolean,
-  authorId?: string,
-): string {
+export function buildStyledUrl(link: StyledLink, style: string, toggle: boolean): string {
   if (link.family === "tiktok") {
     const host = [toggle ? "hq" : "", style, FRONTENDS.tiktok].filter(Boolean).join(".");
     return `https://${host}/${link.path}`;
   }
-  const base =
-    link.family === "bluesky"
-      ? FRONTENDS.bluesky
-      : style
-        ? FRONTENDS.twitter
-        : twitterFrontendFor(authorId);
+  const base = link.family === "bluesky" ? FRONTENDS.bluesky : FRONTENDS.twitter;
   const host = style ? `${style}.${base}` : base;
   return `https://${host}/${link.path}${toggle ? `/${FXEMBED_TRANSLATE_TO}` : ""}`;
 }

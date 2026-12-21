@@ -5,7 +5,7 @@
 
 import { ChoiceButton, isApproved, requestChoice } from "@/media/approval";
 import { findUrls, stripTracking } from "@/media/cleanTracking";
-import { facebedProblem, pickInstagramFrontend } from "@/media/embedCheck";
+import { facebedProblem, pickInstagramFrontend, resolveInstagramShare } from "@/media/embedCheck";
 import { buildFacebookEmbed, fetchFacebookPreview } from "@/media/facebookPreview";
 import { fetchInstagramCaption, formatCaption } from "@/media/instagramCaption";
 import { matchAny } from "@/media/match";
@@ -178,6 +178,10 @@ export async function handleMediaMessage(message: Message): Promise<void> {
   // The caption is fetched alongside, since the picked mirror's embed may
   // show none (ins.so's never does); the bot then carries it in the header.
   let caption: string | undefined;
+  // Snapshot before a share link resolves in place, so an edit check later
+  // compares against what the poster typed, not the post it led to
+  const asTyped: MediaMatch = { ...match, captures: [...match.captures] };
+  if (match.which === "instagram-share" && !(await resolveInstagramShare(match))) return;
   if (match.which === "instagram") {
     // Checked on the exact slide that will be posted, not just the post
     const path = instagramPath(match.captures);
@@ -207,7 +211,7 @@ export async function handleMediaMessage(message: Message): Promise<void> {
   }
 
   // Prepare rewrite
-  let rewrite = rewriteContent(askedAbout, match, message.author.id);
+  let rewrite = rewriteContent(askedAbout, match);
 
   // Build the approval plan from the poster's own preference and the guild
   // default. Tracking cleans skip the preference so they always ask.
@@ -281,7 +285,7 @@ export async function handleMediaMessage(message: Message): Promise<void> {
     }
     if (fresh.content !== askedAbout) {
       const freshMatch = matchAny(fresh.content);
-      if (!sameLink(match, freshMatch)) {
+      if (!sameLink(asTyped, freshMatch)) {
         log.info(
           "link edited out before the move",
           { guildId: message.guildId! },
@@ -289,11 +293,8 @@ export async function handleMediaMessage(message: Message): Promise<void> {
         );
         return;
       }
-      rewrite = rewriteContent(
-        fresh.content,
-        { ...freshMatch, frontend: match.frontend },
-        message.author.id,
-      );
+      // Same link, so the match (resolved share, picked mirror) still holds
+      rewrite = rewriteContent(fresh.content, match);
     }
 
     // Repost (or rewrite in same channel), with stub only when moving across

@@ -57,7 +57,7 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
   // Instagram and Facebook checks hit the network and can outlast the 3s
   // interaction deadline
   await interaction.deferReply();
-  const fixed = await fixMessageLinks(text, interaction.user.id);
+  const fixed = await fixMessageLinks(text);
 
   // Rewritten links can be longer than the originals, so text near the
   // 2000-char limit is cut rather than refused. With no link swapped, the

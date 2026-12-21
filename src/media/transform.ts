@@ -76,38 +76,12 @@ export function instagramPath(captures: string[]): string {
 }
 
 /**
- * Per-poster Twitter/X frontend overrides, keyed by Discord user ID. Anyone
- * not listed gets {@link FRONTENDS}.twitter. cunnyx.com is an FxEmbed mirror,
- * so an override only swaps the domain, not the embed behaviour.
- */
-const TWITTER_FRONTEND_OVERRIDES: Record<string, string> = {
-  "229791342547566592": "cunnyx.com",
-};
-
-/**
  * FxEmbed language segment appended to every X and Bluesky link. FxEmbed only
  * translates when the post's own language differs from this one, so an
  * English post embeds exactly as it would without it and the bot never has
- * to look the language up itself. cunnyx runs the same code, so overrides
- * keep it.
+ * to look the language up itself.
  */
 export const FXEMBED_TRANSLATE_TO = "en";
-
-/**
- * The X frontend for a poster: their override from
- * {@link TWITTER_FRONTEND_OVERRIDES}, or the default.
- * @param [authorId] - Discord ID of the poster.
- * @returns The frontend host, e.g. "fixupx.com".
- */
-export function twitterFrontendFor(authorId?: string): string {
-  return (authorId && TWITTER_FRONTEND_OVERRIDES[authorId]) || FRONTENDS.twitter;
-}
-
-/** Every host an X link can be rewritten to, overrides included. */
-export const TWITTER_HOSTS: readonly string[] = [
-  FRONTENDS.twitter,
-  ...new Set(Object.values(TWITTER_FRONTEND_OVERRIDES)),
-];
 
 /**
  * Builds the transformed URL for a given platform match. Several platform
@@ -116,15 +90,13 @@ export const TWITTER_HOSTS: readonly string[] = [
  * and the repost to the bare link. Social links are then normalised so every
  * platform comes out in the same shape (see {@link normaliseSocialLink}).
  * @param match - The {@link MediaMatch} describing the platform and captures.
- * @param [authorId] - Discord ID of the poster, used to apply
- * {@link TWITTER_FRONTEND_OVERRIDES}. Omit for the default frontends.
  * @returns A transformed URL suitable for reposting.
  */
-export function buildTransformedUrl(match: MediaMatch, authorId?: string): string {
+export function buildTransformedUrl(match: MediaMatch): string {
   // A tracking match's capture is already cleaned from a trimmed URL; trimming
   // again would eat path punctuation the query was protecting (/Washington,_D.C.?utm=)
-  if (match.which === "tracking") return untrimmedTransformedUrl(match, authorId);
-  const link = trimUrlEnd(untrimmedTransformedUrl(match, authorId));
+  if (match.which === "tracking") return untrimmedTransformedUrl(match);
+  const link = trimUrlEnd(untrimmedTransformedUrl(match));
   // Pre-embedded links match by path shape on any domain, so a shop's /p/item
   // can land here; only a known fixer host gets the social share-param rules.
   if (match.which === "pre-embedded" && !isKnownFixerHost(link)) {
@@ -142,8 +114,8 @@ const KNOWN_FIXER_HOSTS = new Set<string>([
   ...Object.values(FRONTENDS),
   ...INSTAGRAM_FRONTENDS.video,
   ...INSTAGRAM_FRONTENDS.post,
-  ...TWITTER_HOSTS,
   "fxtwitter.com",
+  "cunnyx.com",
   "vxtwitter.com",
   "fixvx.com",
   "twittpr.com",
@@ -181,10 +153,9 @@ function isKnownFixerHost(url: string): boolean {
 /**
  * The per-platform rewrite behind {@link buildTransformedUrl}, before trimming.
  * @param match - The {@link MediaMatch} describing the platform and captures.
- * @param [authorId] - Discord ID of the poster, for per-poster frontends.
  * @returns The transformed URL, possibly with trailing junk.
  */
-function untrimmedTransformedUrl(match: MediaMatch, authorId?: string): string {
+function untrimmedTransformedUrl(match: MediaMatch): string {
   const [a, b] = match.captures;
   switch (match.which) {
     case "tiktok-short":
@@ -195,9 +166,13 @@ function untrimmedTransformedUrl(match: MediaMatch, authorId?: string): string {
     case "tiktok-full":
       return `https://d.${FRONTENDS.tiktok}/${a}`;
     case "twitter":
-      return `https://${twitterFrontendFor(authorId)}/${a}/${FXEMBED_TRANSLATE_TO}`;
+      return `https://${FRONTENDS.twitter}/${a}/${FXEMBED_TRANSLATE_TO}`;
     case "instagram":
       return `https://${match.frontend ?? INSTAGRAM_FRONTENDS[instagramKind(a)][0]}/${instagramPath(match.captures)}`;
+    case "instagram-share":
+      // Only reached unresolved (hasFixableLinks); the workflow and /fix
+      // resolve share links to their post first
+      return `https://${INSTAGRAM_FRONTENDS.video[0]}/share/${a}`;
     case "reddit-comments":
     case "reddit-share":
     case "reddit-short":
@@ -228,16 +203,10 @@ function untrimmedTransformedUrl(match: MediaMatch, authorId?: string): string {
  * with its transformed counterpart.
  * @param content - Original message content.
  * @param match - The platform match result.
- * @param [authorId] - Discord ID of the poster, passed through to
- * {@link buildTransformedUrl} for per-poster frontend overrides.
  * @returns A {@link RewriteResult} containing the new URL and full rewritten text.
  */
-export function rewriteContent(
-  content: string,
-  match: MediaMatch,
-  authorId?: string,
-): RewriteResult {
-  const newLink = buildTransformedUrl(match, authorId);
+export function rewriteContent(content: string, match: MediaMatch): RewriteResult {
+  const newLink = buildTransformedUrl(match);
   // Inserted through a function, never as a replacement string: "$&", "$'" and
   // "$1" are substitution patterns there, and the link carries whatever the
   // poster's URL path held, so a "$" in it would rewrite to something else.

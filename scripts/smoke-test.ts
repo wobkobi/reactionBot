@@ -29,6 +29,7 @@ import {
   type FetchLike,
   mirrorProblem,
   pickInstagramFrontend,
+  resolveInstagramShare,
 } from "@/media/embedCheck";
 import { buildStyledUrl, findStyledLink } from "@/media/embedStyle";
 import {
@@ -401,20 +402,7 @@ function checkLinkTransforms(): void {
     "translation can be switched off",
     fx !== null && buildStyledUrl(fx, "", false) === "https://fixupx.com/u/status/1/photo/2",
   );
-  const cunny = findStyledLink("https://cunnyx.com/u/status/1/en");
-  check(
-    "styles",
-    "cunnyx moves to fixupx for a flag, and back to the poster's frontend for the full embed",
-    cunny !== null &&
-      buildStyledUrl(cunny, "t", true, "229791342547566592") ===
-        "https://t.fixupx.com/u/status/1/en" &&
-      buildStyledUrl(
-        findStyledLink("https://t.fixupx.com/u/status/1/en")!,
-        "",
-        true,
-        "229791342547566592",
-      ) === "https://cunnyx.com/u/status/1/en",
-  );
+
   const bsky = findStyledLink("https://m.fxbsky.app/profile/h.bsky.social/post/ID1");
   check(
     "styles",
@@ -445,17 +433,6 @@ function checkLinkTransforms(): void {
     "links with no styles, or flags the menu doesn't offer, are skipped",
     findStyledLink("https://ins.so/reel/AbC https://vxreddit.com/r/x/comments/a") === null &&
       findStyledLink("https://zz.fixupx.com/u/status/1") === null,
-  );
-
-  // Per-poster frontend override: one user's X links route to the cunnyx
-  // mirror, every other poster keeps the default.
-  const xLink = matchAny("https://x.com/u/status/1");
-  check(
-    "transforms",
-    "overridden poster's x.com link -> cunnyx.com, others unchanged",
-    xLink !== null &&
-      buildTransformedUrl(xLink, "229791342547566592") === "https://cunnyx.com/u/status/1/en" &&
-      buildTransformedUrl(xLink, "1") === "https://fixupx.com/u/status/1/en",
   );
 
   // Links already on a fixer frontend: matched as pre-embedded by path shape
@@ -798,6 +775,56 @@ async function checkFacebed(): Promise<void> {
  * @returns A promise that resolves once every case has run.
  */
 async function checkInstagramFrontends(): Promise<void> {
+  // Share links name no post: the redirect Instagram answers with does
+  const shareCases: Array<[string, string]> = [
+    ["https://www.instagram.com/share/GFc1rVz9p", "GFc1rVz9p"],
+    ["https://instagram.com/share/reel/AbC_1/", "reel/AbC_1"],
+    ["https://www.instagram.com/share/p/AbC", "p/AbC"],
+  ];
+  for (const [input, code] of shareCases) {
+    const m = matchAny(input);
+    check(
+      "instagram",
+      `${input} is a share link`,
+      m?.which === "instagram-share" && m.captures[0] === code,
+    );
+  }
+  const shareText = "look https://www.instagram.com/share/GFc1rVz9p lol";
+  const share = matchAny(shareText)!;
+  const resolved = await resolveInstagramShare(
+    share,
+    stubFetch({
+      "https://www.instagram.com/share/GFc1rVz9p/": () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://www.instagram.com/reel/DhM7zZxBnfN/?gwpx=x" },
+        }),
+    }).fetchImpl,
+  );
+  check(
+    "instagram",
+    "a share link resolves to its reel and rewrites in place",
+    resolved &&
+      share.which === "instagram" &&
+      rewriteContent(shareText, share).rewrittenText === "look https://ins.so/reel/DhM7zZxBnfN lol",
+  );
+  const dead = matchAny("https://www.instagram.com/share/Gone1")!;
+  const deadResolved = await resolveInstagramShare(
+    dead,
+    stubFetch({
+      "https://www.instagram.com/share/Gone1/": () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://www.instagram.com/accounts/login/" },
+        }),
+    }).fetchImpl,
+  );
+  check(
+    "instagram",
+    "a share link that leads to no post stays unresolved",
+    !deadResolved && dead.which === "instagram-share",
+  );
+
   // The page toinstagram served for a reel it could only half-scrape
   const instaFixPage =
     '<meta name="twitter:player:stream" content="/videos/AbC/1"/>' +
