@@ -38,20 +38,20 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "eslint": "^10.16.0",
-    "eslint-config-prettier": "^10.1.9",
-    "eslint-plugin-jsdoc": "^65.7.3",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "eslint-plugin-jsdoc": "^65.9.1",
     "eslint-plugin-prettier": "^5.5.7",
-    "globals": "^17.15.0",
-    "lint-staged": "^17.7.0",
-    "prettier": "^3.10.2",
+    "globals": "^17.15.1",
+    "lint-staged": "^17.7.1",
+    "prettier": "^3.10.3",
     "prettier-plugin-organize-imports": "^4.3.0",
     "prettier-plugin-packagejson": "^3.1.0",
     "simple-git-hooks": "^2.14.0",
     "tsc-alias": "^1.9.12",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.74.0"
+    "typescript-eslint": "^8.77.0"
   },
   "optionalDependencies": {
     "@huggingface/transformers": "^4.3.2",
