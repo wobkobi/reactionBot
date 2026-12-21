@@ -5,6 +5,8 @@
 // then following the media URL the page declares.
 
 import { INSTAGRAM_FRONTENDS, instagramKind } from "@/media/transform";
+import { MediaMatch } from "@/media/types";
+import { INSTAGRAM_REGEX } from "@/regex";
 import { createLogger } from "@/utils/log";
 
 const log = createLogger("media/embedCheck");
@@ -147,6 +149,48 @@ export async function mirrorProblem(
   fetchImpl: FetchLike = fetch,
 ): Promise<string | null> {
   return (await checkMirror(pageUrl, fetchImpl)).problem;
+}
+
+/** Instagram answers a share link with its redirect in well under a second. */
+const SHARE_TIMEOUT_MS = 5_000;
+
+/**
+ * Turns an Instagram share match into a plain Instagram match by reading the
+ * post the share link redirects to. The match keeps its share regex, so the
+ * rewrite still replaces the share link the poster typed. Discord's crawler UA
+ * gets only a trailing-slash redirect back to the share link, so a plain UA is
+ * sent and the redirect is read without following it.
+ * @param match - A match whose `which` is "instagram-share"; changed in place.
+ * @param fetchImpl - Network stand-in; the global fetch by default.
+ * @returns `true` when the match now points at a post, `false` when Instagram
+ * gave no post to redirect to.
+ */
+export async function resolveInstagramShare(
+  match: MediaMatch,
+  fetchImpl: FetchLike = fetch,
+): Promise<boolean> {
+  const shareUrl = `https://www.instagram.com/share/${match.captures[0]}/`;
+  try {
+    const res = await fetchImpl(shareUrl, {
+      redirect: "manual",
+      headers: { "User-Agent": "Mozilla/5.0" },
+      signal: AbortSignal.timeout(SHARE_TIMEOUT_MS),
+    });
+    const location = res.headers.get("location");
+    const target = location ? INSTAGRAM_REGEX.exec(new URL(location, shareUrl).href) : null;
+    if (!target) {
+      log.info("instagram share link did not resolve", { status: res.status });
+      return false;
+    }
+    match.which = "instagram";
+    match.captures = target.slice(1);
+    return true;
+  } catch (err) {
+    log.info("instagram share link did not resolve", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  }
 }
 
 /**

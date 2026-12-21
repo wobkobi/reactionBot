@@ -10,6 +10,7 @@ export type ServiceKey =
   | "tiktok-full"
   | "twitter"
   | "instagram"
+  | "instagram-share"
   | "reddit-comments"
   | "reddit-share"
   | "reddit-short"

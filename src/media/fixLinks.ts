@@ -5,7 +5,7 @@
 // per link rather than first-match-only, and with no prompts or reposts.
 
 import { findUrls, replaceUrls } from "@/media/cleanTracking";
-import { facebedProblem, pickInstagramFrontend } from "@/media/embedCheck";
+import { facebedProblem, pickInstagramFrontend, resolveInstagramShare } from "@/media/embedCheck";
 import { buildFacebookEmbed, fetchFacebookPreview } from "@/media/facebookPreview";
 import { matchAny } from "@/media/match";
 import { buildTransformedUrl, instagramPath } from "@/media/transform";
@@ -55,23 +55,25 @@ export function hasFixableLinks(content: string): boolean {
  * in the server workflow. A link whose fixed form equals the original (already
  * on a fixer, nothing to strip) is left out.
  * @param content - Raw message text.
- * @param userId - Discord ID of the person asking, for per-user X frontends.
  * @returns The fixed links, any fallback embeds, and the count left unfixed.
  */
-export async function fixMessageLinks(content: string, userId: string): Promise<FixedLinks> {
+export async function fixMessageLinks(content: string): Promise<FixedLinks> {
   const urls = [...new Set(findUrls(content))];
   const results = await Promise.all(
     urls.map(async (url): Promise<string | EmbedBuilder | false | null> => {
       const match = matchAny(url);
       if (!match) return null;
 
+      if (match.which === "instagram-share" && !(await resolveInstagramShare(match))) {
+        return false;
+      }
       if (match.which === "instagram") {
         const pick = await pickInstagramFrontend(instagramPath(match.captures));
         if (!pick) return false;
         match.frontend = pick.host;
       }
 
-      const fixed = buildTransformedUrl(match, userId);
+      const fixed = buildTransformedUrl(match);
       if (match.which === "facebook" && (await facebedProblem(fixed))) {
         const preview = await fetchFacebookPreview(match.captures[0]);
         return preview ? buildFacebookEmbed(preview) : false;

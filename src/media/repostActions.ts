@@ -349,14 +349,9 @@ function pickedValue(interaction: ModalSubmitInteraction, customId: string): str
  * also pasted a different link gets the style on that one.
  * @param interaction - The modal submit interaction.
  * @param text - The poster's new text.
- * @param authorId - The poster, for their X frontend.
  * @returns The text with the link restyled, or unchanged when it has none.
  */
-function applyStylePicks(
-  interaction: ModalSubmitInteraction,
-  text: string,
-  authorId: string,
-): string {
+function applyStylePicks(interaction: ModalSubmitInteraction, text: string): string {
   const link = findStyledLink(text);
   if (!link) return text;
   const style = pickedValue(interaction, STYLE_INPUT_ID);
@@ -365,7 +360,6 @@ function applyStylePicks(
     link,
     style === null ? link.style : style === "full" ? "" : style,
     toggle === null ? link.toggle : toggle === "on",
-    authorId,
   );
   // Inserted through a function so a "$" in the URL isn't read as a
   // replacement pattern (see rewriteContent)
@@ -498,7 +492,7 @@ export async function handleRepostEditModal(interaction: ModalSubmitInteraction)
     await notify(interaction, "⚠️ The post can't be empty - use Delete instead.");
     return;
   }
-  const newText = applyStylePicks(interaction, typed, owned.record.authorId);
+  const newText = applyStylePicks(interaction, typed);
 
   // Fetching and editing the post can outlast the 3s a submit has to be
   // answered in; notify edits the deferral once there is something to say

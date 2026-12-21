@@ -83,7 +83,7 @@ export async function execute(interaction: MessageContextMenuCommandInteraction)
   // Instagram and Facebook checks hit the network and can outlast the 3s
   // interaction deadline
   await interaction.deferReply();
-  const fixed = await fixMessageLinks(content, interaction.user.id);
+  const fixed = await fixMessageLinks(content);
   await sendFixReply(
     interaction,
     linkListText(fixed),
