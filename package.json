@@ -51,10 +51,10 @@
     "tsc-alias": "^1.9.12",
     "tsx": "^4.23.16",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.77.0"
+    "typescript-eslint": "^8.79.0"
   },
   "optionalDependencies": {
-    "@huggingface/transformers": "^4.3.2",
+    "@huggingface/transformers": "^4.4.0",
     "mediaplex": "^1.0.0",
     "opusscript": "^0.1.1"
   },
